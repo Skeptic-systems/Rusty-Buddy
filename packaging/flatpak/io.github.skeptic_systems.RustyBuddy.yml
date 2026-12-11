@@ -16,7 +16,7 @@ finish-args:
   - --filesystem=~/.codex                # Codex login and session logs
   - --filesystem=xdg-config/autostart:create
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --own-name=org.kde.StatusNotifierItem-*
+  - --own-name=org.kde.*                  # tray icon (StatusNotifierItem-<pid>-<n>)
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.Flatpak  # pkexec on the host for the udev rule
   - --system-talk-name=org.freedesktop.login1
