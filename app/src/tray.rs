@@ -42,7 +42,7 @@ fn build_menu(s: &TraySummary) -> Menu {
         let _ = menu.append(&MenuItem::new(line, false, None));
     }
     if let Some(cost) = &s.cost_line {
-        let _ = menu.append(&MenuItem::with_id("costs", cost, true, None));
+        let _ = menu.append(&MenuItem::new(cost, false, None));
     }
     let _ = menu.append(&MenuItem::new(&s.device_line, false, None));
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -64,7 +64,7 @@ fn build_menu(s: &TraySummary) -> Menu {
 struct SettingsWindow(Mutex<Option<Child>>);
 
 impl SettingsWindow {
-    /// Opens the settings window, optionally on a given page ("costs").
+    /// Opens the settings window, optionally on a given tab ("display", "tools", "general").
     fn open(&self, page: Option<&str>) {
         let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(child) = guard.as_mut()
@@ -181,10 +181,6 @@ pub fn run(open_settings_now: bool) -> ! {
                 let request = match e.id.as_ref() {
                     "settings" => {
                         settings.open(None);
-                        None
-                    }
-                    "costs" => {
-                        settings.open(Some("costs"));
                         None
                     }
                     "refresh" => Some(Request::Refresh),

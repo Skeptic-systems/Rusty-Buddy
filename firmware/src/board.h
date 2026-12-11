@@ -86,10 +86,15 @@ class LGFX : public lgfx::LGFX_Device {
       cfg.x_max = 239;
       cfg.y_min = 0;
       cfg.y_max = 319;
-      cfg.pin_int = pins::TP_INT;
+      // Leave INT unused: with it LovyanGFX only reads the FT6336U while INT is low,
+      // which misses short taps whenever the controller is (still) in trigger mode
+      // (INT only pulses). Polling over I2C costs ~1 ms per LVGL input read.
+      cfg.pin_int = -1;
       cfg.pin_rst = pins::TP_RST;
       cfg.bus_shared = false;
-      cfg.offset_rotation = 0;
+      // The FT6336U's axes run opposite to the ILI9341's on this board: without the
+      // 180 degree turn every touch lands mirrored on both axes, in every rotation.
+      cfg.offset_rotation = 2;
       cfg.i2c_port = 1;
       cfg.i2c_addr = 0x38;
       cfg.pin_sda = pins::TP_SDA;

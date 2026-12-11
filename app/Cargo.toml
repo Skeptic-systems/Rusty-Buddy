@@ -19,6 +19,7 @@ espflash = { version = "4.7", default-features = false, features = ["serialport"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = { version = "0.4", features = ["std"] }
 notify-rust = "4"
+raw-window-handle = "0.6"
 self-replace = "1.5"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -35,6 +36,7 @@ which = "8"
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_System_LibraryLoader",
     "Win32_System_Power",
     "Win32_System_Threading",

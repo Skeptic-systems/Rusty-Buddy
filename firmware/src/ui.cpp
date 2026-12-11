@@ -5,11 +5,15 @@
 // Home:   header (buddy + mood + clock), one card per provider, footer (link, costs, refresh)
 // Detail: tap a card to see every limit window of that provider with its reset time.
 // Costs:  the "$" button: estimated API value per day for the last two weeks.
+// Apps:   swipe up from the bottom edge of Home: a launcher with one tile per app. The usage
+//         tracker (Home) is the first app and always the one shown after start.
 
 #include "ui.h"
 
 #include <Arduino.h>
+#include <ctype.h>
 
+#include "fonts/fonts.h"
 #include "state.h"
 #include "version.h"
 
@@ -72,6 +76,10 @@ enum Str {
   S_7D,
   S_30D,
   S_COST_30,
+  S_AVG_DAY,
+  S_NOW,
+  S_APPS,
+  S_APP_TRACKER,
   S_COUNT
 };
 
@@ -113,12 +121,16 @@ static const char* const STR_EN[S_COUNT] = {
     "7 days",
     "30 days",
     "API value, 30 days",
+    "avg %s/day",
+    "now",
+    "Apps",
+    "Usage",
 };
 
 static const char* const STR_DE[S_COUNT] = {
     "Rusty Buddy",
-    "Alles gemuetlich",
-    "Laeuft gut",
+    "Alles gemütlich",
+    "Läuft gut",
     "Langsam machen",
     "Kurze Pause",
     "Zzz...",
@@ -126,7 +138,7 @@ static const char* const STR_DE[S_COUNT] = {
     "Warte auf App",
     "Verbunden",
     "PC offline",
-    "PC schlaeft",
+    "PC schläft",
     "Stand",
     "gerade eben",
     "her",
@@ -138,9 +150,9 @@ static const char* const STR_DE[S_COUNT] = {
     "Konto",
     "unbekannt",
     "Nichts zu sehen",
-    "Auf diesem PC wurde kein Login fuer\nClaude Code oder Codex gefunden.",
+    "Auf diesem PC wurde kein Login für\nClaude Code oder Codex gefunden.",
     "Suche die App",
-    "Stell sicher, dass Rusty Buddy auf deinem Computer laeuft.",
+    "Stell sicher, dass Rusty Buddy auf deinem Computer läuft.",
     "App holen",
     "Hi, ich bin Rusty Buddy!",
     "Installiere die Rusty-Buddy-App auf deinem Computer. Scanne den Code oder besuche:",
@@ -153,6 +165,10 @@ static const char* const STR_DE[S_COUNT] = {
     "7 Tage",
     "30 Tage",
     "API-Wert, 30 Tage",
+    "Schnitt %s/Tag",
+    "jetzt",
+    "Apps",
+    "Nutzung",
 };
 
 static const char* tr(Str s) {
@@ -185,6 +201,25 @@ static lv_obj_t* dot(lv_obj_t* parent, int size, uint32_t color) {
   return d;
 }
 
+// Square-ish touch button with a symbol or short text in the middle.
+static constexpr int BTN_RADIUS = 6;
+static lv_obj_t* icon_button(lv_obj_t* parent, int w, int h, const lv_font_t* font, uint32_t color,
+                             const char* text, lv_event_cb_t cb) {
+  lv_obj_t* b = lv_obj_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_set_size(b, w, h);
+  lv_obj_set_style_radius(b, BTN_RADIUS, 0);
+  lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(b, C(pal::CARD), 0);
+  lv_obj_set_style_bg_color(b, C(pal::CARD_EDGE), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(b, 1, 0);
+  lv_obj_set_style_border_color(b, C(pal::CARD_EDGE), 0);
+  lv_obj_set_ext_click_area(b, 8);
+  lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
+  lv_obj_center(label(b, font, color, text));
+  return b;
+}
+
 static lv_obj_t* make_bar(lv_obj_t* parent, int height) {
   lv_obj_t* b = lv_bar_create(parent);
   lv_obj_remove_style_all(b);
@@ -200,29 +235,253 @@ static lv_obj_t* make_bar(lv_obj_t* parent, int height) {
   return b;
 }
 
-static lv_obj_t* make_arc(lv_obj_t* parent, int size, int width) {
-  lv_obj_t* a = lv_arc_create(parent);
-  lv_obj_set_size(a, size, size);
-  lv_obj_remove_style(a, nullptr, LV_PART_KNOB);
-  lv_obj_remove_flag(a, LV_OBJ_FLAG_CLICKABLE);
-  lv_arc_set_rotation(a, 135);
-  lv_arc_set_bg_angles(a, 0, 270);
-  lv_arc_set_range(a, 0, 100);
-  lv_arc_set_value(a, 0);
-  lv_obj_set_style_pad_all(a, 0, 0);
-  lv_obj_set_style_arc_width(a, width, LV_PART_MAIN);
-  lv_obj_set_style_arc_width(a, width, LV_PART_INDICATOR);
-  lv_obj_set_style_arc_color(a, C(pal::TRACK), LV_PART_MAIN);
-  lv_obj_set_style_arc_rounded(a, true, LV_PART_MAIN);
-  lv_obj_set_style_arc_rounded(a, true, LV_PART_INDICATOR);
-  return a;
+// Traffic light for how full a limit is.
+static constexpr int LEVEL_WARN = 60;
+static constexpr int LEVEL_HIGH = 85;
+static uint32_t level_color(int used) {
+  if (used >= LEVEL_HIGH) return pal::RED;
+  if (used >= LEVEL_WARN) return pal::AMBER;
+  return pal::GREEN;
 }
 
-// Accent colour, warming up as a limit fills.
-static uint32_t level_color(int used, uint32_t accent) {
-  if (used >= 90) return pal::RED;
-  if (used >= 75) return pal::AMBER;
-  return accent;
+// --------------------------------------------------------------- drawing ---
+// Gauges run clockwise over 270 degrees, from bottom left (135) to bottom right (45).
+static constexpr int GAUGE_START = 135;
+static constexpr int GAUGE_SWEEP = 270;
+
+static int32_t gauge_angle(int pct) { return GAUGE_START + GAUGE_SWEEP * pct / 100; }
+
+static lv_point_t polar(lv_point_t c, int32_t r, int32_t deg) {
+  deg %= 360;
+  return {c.x + ((r * lv_trigo_cos(deg)) >> LV_TRIGO_SHIFT), c.y + ((r * lv_trigo_sin(deg)) >> LV_TRIGO_SHIFT)};
+}
+
+static void draw_arc(lv_layer_t* layer, lv_point_t c, int32_t r, int32_t w, int32_t from, int32_t to,
+                     uint32_t color, lv_opa_t opa, bool rounded) {
+  if (to - from < 1) return;
+  lv_draw_arc_dsc_t a;
+  lv_draw_arc_dsc_init(&a);
+  a.center = c;
+  a.radius = r;
+  a.width = w;
+  a.start_angle = from % 360;
+  a.end_angle = to % 360;
+  a.color = C(color);
+  a.opa = opa;
+  a.rounded = rounded;
+  lv_draw_arc(layer, &a);
+}
+
+static void draw_line(lv_layer_t* layer, lv_point_t p1, lv_point_t p2, int32_t w, uint32_t color, lv_opa_t opa) {
+  lv_draw_line_dsc_t l;
+  lv_draw_line_dsc_init(&l);
+  l.p1.x = p1.x;
+  l.p1.y = p1.y;
+  l.p2.x = p2.x;
+  l.p2.y = p2.y;
+  l.width = w;
+  l.color = C(color);
+  l.opa = opa;
+  l.round_start = 1;
+  l.round_end = 1;
+  lv_draw_line(layer, &l);
+}
+
+static void draw_disc(lv_layer_t* layer, lv_point_t c, int32_t r, uint32_t color, lv_opa_t opa) {
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.bg_color = C(color);
+  d.bg_opa = opa;
+  d.radius = LV_RADIUS_CIRCLE;
+  lv_area_t a = {c.x - r, c.y - r, c.x + r, c.y + r};
+  lv_draw_rect(layer, &d, &a);
+}
+
+static lv_point_t area_center(const lv_area_t& a) { return {(a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2}; }
+
+// Usage gauge, drawn like a marker on a ruler: the track hints the green/amber/red zones
+// and is notched every 10 %, the filled part takes the colour of its level with a light
+// edge, and a dot with a soft halo marks the current value.
+static constexpr int GAUGE_WIDTH = 8;
+
+static void gauge_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t box_a;
+  lv_obj_get_coords(obj, &box_a);
+  const lv_point_t c = area_center(box_a);
+  const int32_t w = GAUGE_WIDTH;
+  const int32_t r = lv_area_get_width(&box_a) / 2 - 4;  // outer edge; room for the halo
+  const int32_t mid = r - w / 2;
+  const int used = (int)(intptr_t)lv_obj_get_user_data(obj);  // < 0: unknown
+
+  // zone track
+  const int zones[4] = {0, LEVEL_WARN, LEVEL_HIGH, 100};
+  for (int z = 0; z < 3; z++) {
+    draw_arc(layer, c, r, w, gauge_angle(zones[z]), gauge_angle(zones[z + 1]), level_color(zones[z]), LV_OPA_30,
+             false);
+  }
+  // notches across the empty track
+  for (int t = 10; t < 100; t += 10) {
+    if (used >= 0 && t <= used + 3) continue;
+    int32_t a = gauge_angle(t);
+    draw_line(layer, polar(c, r + 1, a), polar(c, r - w - 1, a), 2, pal::CARD, LV_OPA_COVER);
+  }
+  if (used < 0) return;
+
+  const uint32_t col = level_color(used);
+  const int32_t end = gauge_angle(min(used, 100));
+  draw_arc(layer, c, r, w, GAUGE_START, max<int32_t>(end, GAUGE_START + 2), col, LV_OPA_COVER, true);
+  // light edge along the outside, like the bright caps on the cost bars
+  draw_arc(layer, c, r, 2, GAUGE_START + 3, end - 2, lv_color_to_u32(lv_color_lighten(C(col), LV_OPA_40)) & 0xFFFFFF,
+           LV_OPA_70, true);
+  const lv_point_t knob = polar(c, mid, end);
+  draw_disc(layer, knob, w / 2 + 4, col, LV_OPA_30);
+  draw_disc(layer, knob, w / 2 + 1, col, LV_OPA_COVER);
+  draw_disc(layer, knob, 2, pal::TEXT, LV_OPA_COVER);
+}
+
+// ------------------------------------------------------------ tool marks ---
+// Small logo next to a tool's name: Claude's spark, Codex's prompt, a dot for anything
+// else. A red dot in the corner flags a tool whose last reading failed.
+enum class MarkKind : uint8_t { Dot, Claude, Codex };
+
+static bool starts_with_nocase(const char* s, const char* prefix) {
+  for (; *prefix; s++, prefix++) {
+    if (tolower((unsigned char)*s) != *prefix) return false;
+  }
+  return true;
+}
+
+static MarkKind mark_kind(const char* id) {
+  if (starts_with_nocase(id, "claude")) return MarkKind::Claude;
+  if (starts_with_nocase(id, "codex")) return MarkKind::Codex;
+  return MarkKind::Dot;
+}
+
+static void mark_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  const uintptr_t ud = (uintptr_t)lv_obj_get_user_data(obj);
+  const MarkKind kind = (MarkKind)(ud & 0xFF);
+  const bool failed = ud & 0x100;
+  const uint32_t color = lv_color_to_u32(lv_obj_get_style_bg_color(obj, 0)) & 0xFFFFFF;
+  const int32_t s = lv_area_get_width(&a);
+  const lv_point_t c = area_center(a);
+
+  switch (kind) {
+    case MarkKind::Claude: {
+      // Spark: rays of uneven length around a small core, like a hand-drawn asterisk.
+      static const uint8_t len[12] = {100, 72, 90, 66, 96, 78, 100, 70, 88, 76, 94, 68};
+      const int32_t r = s / 2;
+      const int32_t w = 2;
+      for (int i = 0; i < 12; i++) {
+        int32_t deg = i * 30 + (i & 1 ? 8 : 0) + 270;
+        draw_line(layer, polar(c, r / 5, deg), polar(c, (r - w / 2) * len[i] / 100, deg), w, color, LV_OPA_COVER);
+      }
+      draw_disc(layer, c, max<int32_t>(2, s / 8), color, LV_OPA_COVER);
+      break;
+    }
+    case MarkKind::Codex: {
+      // Prompt in a rounded tile: ">_".
+      lv_draw_rect_dsc_t r;
+      lv_draw_rect_dsc_init(&r);
+      r.bg_color = C(color);
+      r.radius = s / 3;
+      lv_draw_rect(layer, &r, &a);
+      const int32_t lw = 2;
+      const int32_t h = s * 2 / 9;  // half height of the chevron
+      const lv_point_t p1 = {a.x1 + s * 22 / 100, c.y - h};
+      const lv_point_t p2 = {a.x1 + s * 44 / 100, c.y};
+      const lv_point_t p3 = {a.x1 + s * 22 / 100, c.y + h};
+      draw_line(layer, p1, p2, lw, pal::BG, LV_OPA_COVER);
+      draw_line(layer, p2, p3, lw, pal::BG, LV_OPA_COVER);
+      draw_line(layer, {a.x1 + s * 54 / 100, c.y + h}, {a.x1 + s * 78 / 100, c.y + h}, lw, pal::BG, LV_OPA_COVER);
+      break;
+    }
+    default:
+      draw_disc(layer, c, s / 3, color, LV_OPA_COVER);
+      break;
+  }
+  if (failed) {
+    lv_point_t corner = {a.x2 - s / 6, a.y2 - s / 6};
+    draw_disc(layer, corner, s / 5 + 1, pal::BG, LV_OPA_COVER);
+    draw_disc(layer, corner, s / 5, pal::RED, LV_OPA_COVER);
+  }
+}
+
+static lv_obj_t* make_mark(lv_obj_t* parent, int size) {
+  lv_obj_t* m = box(parent);
+  lv_obj_set_size(m, size, size);
+  lv_obj_add_event_cb(m, mark_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+  return m;
+}
+
+static void mark_set(lv_obj_t* m, const char* id, uint32_t color, bool ok) {
+  // Colour rides along as an (undrawn) style value, kind and state in the user data.
+  lv_obj_set_style_bg_color(m, C(color), 0);
+  lv_obj_set_user_data(m, (void*)(uintptr_t)((uintptr_t)mark_kind(id) | (ok ? 0 : 0x100)));
+  lv_obj_invalidate(m);
+}
+
+static lv_obj_t* mark(lv_obj_t* parent, int size, const char* id, uint32_t color, bool ok = true) {
+  lv_obj_t* m = make_mark(parent, size);
+  mark_set(m, id, color, ok);
+  return m;
+}
+
+static void gauge_anim_cb(void* obj, int32_t v) {
+  lv_obj_set_user_data((lv_obj_t*)obj, (void*)(intptr_t)v);
+  lv_obj_invalidate((lv_obj_t*)obj);
+}
+
+static lv_obj_t* make_gauge(lv_obj_t* parent, int size) {
+  lv_obj_t* g = box(parent);
+  lv_obj_set_size(g, size, size);
+  lv_obj_set_user_data(g, (void*)(intptr_t)-1);
+  lv_obj_add_event_cb(g, gauge_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+  return g;
+}
+
+static void gauge_set(lv_obj_t* g, int used) {
+  int cur = (int)(intptr_t)lv_obj_get_user_data(g);
+  lv_anim_delete(g, gauge_anim_cb);
+  if (used < 0 || cur < 0 || cur == used) {
+    gauge_anim_cb(g, used);
+    return;
+  }
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, g);
+  lv_anim_set_exec_cb(&a, gauge_anim_cb);
+  lv_anim_set_values(&a, cur, used);
+  lv_anim_set_duration(&a, 600);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+}
+
+// App icon of the usage tracker: a warm tile with a three-zone dial and a needle.
+static void tracker_icon_draw_cb(lv_event_t* e) {
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const int32_t s = lv_area_get_width(&a);
+  lv_point_t c = area_center(a);
+  c.y += s / 12;
+  const int32_t r = s * 7 / 20;
+  const int32_t w = max<int32_t>(5, s / 9);
+  const int zones[4] = {0, LEVEL_WARN, LEVEL_HIGH, 100};
+  for (int z = 0; z < 3; z++) {
+    int32_t from = gauge_angle(zones[z]) + (z ? 3 : 0);
+    draw_arc(layer, c, r, w, from, gauge_angle(zones[z + 1]), level_color(zones[z] + 1), LV_OPA_COVER, z != 1);
+  }
+  // needle at about 70 %
+  const lv_point_t tip = polar(c, r - w - 2, gauge_angle(70));
+  draw_line(layer, c, tip, 4, pal::TEXT, LV_OPA_COVER);
+  draw_disc(layer, c, w / 2 + 3, pal::PEACH, LV_OPA_COVER);
+  draw_disc(layer, c, 2, pal::COCOA, LV_OPA_COVER);
 }
 
 static void fmt_duration(int64_t secs, char* out, size_t n) {
@@ -272,6 +531,24 @@ static void fmt_ago(int64_t when, char* out, size_t n) {
     snprintf(out, n, "%s vor %s", tr(S_UPDATED), d);
   } else {
     snprintf(out, n, "%s %s %s", tr(S_UPDATED), d, tr(S_AGO));
+  }
+}
+
+// Footer version: "now", "2m", "3h", "2d".
+static void fmt_age_short(int64_t when, char* out, size_t n) {
+  if (when <= 0 || !g_state.clock_valid) {
+    out[0] = 0;
+    return;
+  }
+  int64_t age = max<int64_t>(0, now_unix() - when);
+  if (age < 60) {
+    snprintf(out, n, "%s", tr(S_NOW));
+  } else if (age < 3600) {
+    snprintf(out, n, "%dm", (int)(age / 60));
+  } else if (age < 86400) {
+    snprintf(out, n, "%dh", (int)(age / 3600));
+  } else {
+    snprintf(out, n, "%dd", (int)(age / 86400));
   }
 }
 
@@ -414,6 +691,11 @@ struct Card {
   lv_obj_t* error;
 };
 
+static constexpr int HEADER_H = 44;
+static constexpr int FOOTER_H = 32;
+static constexpr int SWIPE_ZONE = 40;  // a swipe up that starts this close to the bottom opens Apps
+static constexpr int SWIPE_DIST = 45;
+
 static bool g_landscape = true;
 static int g_w = 320, g_h = 240;
 
@@ -489,7 +771,7 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
     text_col = c.card;
   } else {
     int visible = count < 2 ? 1 : 2;
-    int h = (g_h - 44 - 26 - 8 * (visible + 1)) / visible;
+    int h = (g_h - HEADER_H - FOOTER_H - 8 * (visible + 1)) / visible;
     lv_obj_set_size(c.card, LV_PCT(100), h);
     lv_obj_set_flex_flow(c.card, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c.card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -503,22 +785,22 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
   lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(top, 6, 0);
-  c.name_dot = dot(top, 8, pal::MUTED);
-  c.name = label(top, &lv_font_montserrat_16, pal::TEXT);
+  c.name_dot = make_mark(top, 18);
+  c.name = label(top, &rb_font_16, pal::TEXT);
   // Fixed base width + grow: takes the remaining space and never wraps.
   lv_obj_set_size(c.name, 10, 20);
   lv_obj_set_flex_grow(c.name, 1);
   lv_label_set_long_mode(c.name, LV_LABEL_LONG_DOT);
-  c.plan = label(top, &lv_font_montserrat_12, pal::MUTED);
+  c.plan = label(top, &rb_font_12, pal::MUTED);
 
   // gauge
   lv_obj_t* gauge = box(c.card);
   lv_obj_set_size(gauge, arc_size, arc_size);
-  c.arc = make_arc(gauge, arc_size, 7);
+  c.arc = make_gauge(gauge, arc_size);
   lv_obj_center(c.arc);
-  c.pct = label(gauge, &lv_font_montserrat_20, pal::TEXT, "--");
+  c.pct = label(gauge, &rb_font_20, pal::TEXT, "--");
   lv_obj_align(c.pct, LV_ALIGN_CENTER, 0, -4);
-  c.arc_caption = label(gauge, &lv_font_montserrat_12, pal::MUTED);
+  c.arc_caption = label(gauge, &rb_font_12, pal::MUTED);
   lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 16);
 
   if (!g_landscape) {
@@ -538,12 +820,12 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
   lv_obj_set_size(sec, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(sec, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(sec, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  c.sec_label = label(sec, &lv_font_montserrat_12, pal::MUTED);
-  c.sec_pct = label(sec, &lv_font_montserrat_12, pal::TEXT);
+  c.sec_label = label(sec, &rb_font_12, pal::MUTED);
+  c.sec_pct = label(sec, &rb_font_12, pal::TEXT);
   c.sec_bar = make_bar(text_col, 6);
 
-  c.reset = label(text_col, &lv_font_montserrat_12, pal::MUTED);
-  c.error = label(text_col, &lv_font_montserrat_12, pal::RED);
+  c.reset = label(text_col, &rb_font_12, pal::MUTED);
+  c.error = label(text_col, &rb_font_12, pal::RED);
   lv_obj_set_width(c.error, LV_PCT(100));
   lv_label_set_long_mode(c.error, LV_LABEL_LONG_DOT);
   lv_obj_add_flag(c.error, LV_OBJ_FLAG_HIDDEN);
@@ -551,7 +833,7 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
 
 static void update_card(Card& c, const Provider& p) {
   uint32_t accent = p.color ? p.color : pal::MUTED;
-  lv_obj_set_style_bg_color(c.name_dot, C(p.ok ? accent : pal::RED), 0);
+  mark_set(c.name_dot, p.id, accent, p.ok);
   lv_label_set_text(c.name, p.name);
   lv_label_set_text(c.plan, p.plan);
 
@@ -559,12 +841,11 @@ static void update_card(Card& c, const Provider& p) {
   const UsageWindow* sec = p.window_count > 1 ? &p.windows[1] : nullptr;
 
   if (prim && prim->used >= 0) {
-    lv_arc_set_value(c.arc, prim->used);
-    lv_obj_set_style_arc_color(c.arc, C(level_color(prim->used, accent)), LV_PART_INDICATOR);
+    gauge_set(c.arc, prim->used);
     lv_label_set_text_fmt(c.pct, "%d%%", prim->used);
     lv_label_set_text(c.arc_caption, prim->label);
   } else {
-    lv_arc_set_value(c.arc, 0);
+    gauge_set(c.arc, -1);
     lv_label_set_text(c.pct, "--");
     lv_label_set_text(c.arc_caption, prim ? prim->label : "");
   }
@@ -573,7 +854,7 @@ static void update_card(Card& c, const Provider& p) {
     lv_label_set_text(c.sec_label, sec->label);
     lv_label_set_text_fmt(c.sec_pct, "%d%%", sec->used);
     lv_bar_set_value(c.sec_bar, sec->used, LV_ANIM_ON);
-    lv_obj_set_style_bg_color(c.sec_bar, C(level_color(sec->used, accent)), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(c.sec_bar, C(level_color(sec->used)), LV_PART_INDICATOR);
     lv_obj_remove_flag(lv_obj_get_parent(c.sec_label), LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(c.sec_bar, LV_OBJ_FLAG_HIDDEN);
   } else {
@@ -662,9 +943,9 @@ static void build_home() {
   lv_obj_set_flex_grow(titles, 1);
   lv_obj_set_height(titles, LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(titles, LV_FLEX_FLOW_COLUMN);
-  label(titles, &lv_font_montserrat_14, pal::TEXT, tr(S_TITLE));
-  g_mood_label = label(titles, &lv_font_montserrat_12, pal::MUTED);
-  g_clock = label(header, &lv_font_montserrat_20, pal::TEXT, "--:--");
+  label(titles, &rb_font_14, pal::TEXT, tr(S_TITLE));
+  g_mood_label = label(titles, &rb_font_12, pal::MUTED);
+  g_clock = label(header, &rb_font_20, pal::TEXT, "--:--");
 
   // body
   g_body = box(g_home);
@@ -689,52 +970,42 @@ static void build_home() {
   // waiting panel (overlays the body until the first state arrives)
   g_waiting = box(g_home);
   lv_obj_add_flag(g_waiting, LV_OBJ_FLAG_FLOATING);
-  lv_obj_set_size(g_waiting, LV_PCT(100), g_h - 44 - 26);
+  lv_obj_set_size(g_waiting, LV_PCT(100), g_h - HEADER_H - FOOTER_H);
   lv_obj_set_pos(g_waiting, 0, 44);
   lv_obj_set_flex_flow(g_waiting, LV_FLEX_FLOW_COLUMN);
   lv_obj_set_flex_align(g_waiting, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(g_waiting, 6, 0);
-  g_wait_title = label(g_waiting, &lv_font_montserrat_28, pal::PEACH, tr(S_WAIT_TITLE));
-  g_wait_body = label(g_waiting, &lv_font_montserrat_14, pal::MUTED, tr(S_WAIT_BODY));
+  g_wait_title = label(g_waiting, &rb_font_28, pal::PEACH, tr(S_WAIT_TITLE));
+  g_wait_body = label(g_waiting, &rb_font_14, pal::MUTED, tr(S_WAIT_BODY));
   lv_obj_set_style_text_align(g_wait_body, LV_TEXT_ALIGN_CENTER, 0);
 
   // footer
   lv_obj_t* footer = box(g_home);
-  lv_obj_set_size(footer, LV_PCT(100), 26);
+  lv_obj_set_size(footer, LV_PCT(100), FOOTER_H);
   lv_obj_set_style_pad_hor(footer, 10, 0);
   lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(footer, 6, 0);
   g_link_dot = dot(footer, 7, pal::FAINT);
-  g_link_label = label(footer, &lv_font_montserrat_12, pal::MUTED, tr(S_LINK_WAIT));
-  g_updated = label(footer, &lv_font_montserrat_12, pal::FAINT);
+  g_link_label = label(footer, &rb_font_12, pal::MUTED, tr(S_LINK_WAIT));
+  g_updated = label(footer, &rb_font_12, pal::FAINT);
   lv_obj_set_flex_grow(g_updated, 1);
   lv_obj_set_style_text_align(g_updated, LV_TEXT_ALIGN_RIGHT, 0);
   lv_label_set_long_mode(g_updated, LV_LABEL_LONG_DOT);
 
-  g_cost_btn = lv_obj_create(footer);
-  lv_obj_remove_style_all(g_cost_btn);
-  lv_obj_set_size(g_cost_btn, 30, 22);
-  lv_obj_set_style_radius(g_cost_btn, 11, 0);
-  lv_obj_set_style_bg_opa(g_cost_btn, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(g_cost_btn, C(pal::CARD), 0);
-  lv_obj_set_style_bg_color(g_cost_btn, C(pal::CARD_EDGE), LV_STATE_PRESSED);
-  lv_obj_set_ext_click_area(g_cost_btn, 8);
-  lv_obj_add_event_cb(g_cost_btn, [](lv_event_t*) { open_costs(); }, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(label(g_cost_btn, &lv_font_montserrat_14, pal::PEACH, "$"));
+  g_cost_btn = icon_button(footer, 38, 28, &rb_font_16, pal::PEACH, "$",
+                           [](lv_event_t*) { open_costs(); });
   lv_obj_add_flag(g_cost_btn, LV_OBJ_FLAG_HIDDEN);
+  icon_button(footer, 38, 28, &rb_font_14, pal::MUTED, LV_SYMBOL_REFRESH, refresh_clicked_cb);
 
-  lv_obj_t* refresh = lv_obj_create(footer);
-  lv_obj_remove_style_all(refresh);
-  lv_obj_set_size(refresh, 30, 22);
-  lv_obj_set_style_radius(refresh, 11, 0);
-  lv_obj_set_style_bg_opa(refresh, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(refresh, C(pal::CARD), 0);
-  lv_obj_set_style_bg_color(refresh, C(pal::CARD_EDGE), LV_STATE_PRESSED);
-  lv_obj_set_ext_click_area(refresh, 8);
-  lv_obj_add_event_cb(refresh, refresh_clicked_cb, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t* icon = label(refresh, &lv_font_montserrat_12, pal::MUTED, LV_SYMBOL_REFRESH);
-  lv_obj_center(icon);
+  // Handle at the bottom edge: swipe up for the app launcher.
+  lv_obj_t* handle = box(g_home);
+  lv_obj_add_flag(handle, LV_OBJ_FLAG_FLOATING);
+  lv_obj_set_size(handle, 40, 3);
+  lv_obj_set_style_radius(handle, 2, 0);
+  lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(handle, C(pal::FAINT), 0);
+  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, -2);
 }
 
 // ----------------------------------------------------------------- detail ---
@@ -763,21 +1034,12 @@ static void build_detail(int index) {
   lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(header, 8, 0);
 
-  lv_obj_t* back = lv_obj_create(header);
-  lv_obj_remove_style_all(back);
-  lv_obj_set_size(back, 34, 28);
-  lv_obj_set_style_radius(back, 14, 0);
-  lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(back, C(pal::CARD), 0);
-  lv_obj_set_style_bg_color(back, C(pal::CARD_EDGE), LV_STATE_PRESSED);
-  lv_obj_set_ext_click_area(back, 8);
-  lv_obj_add_event_cb(back, back_clicked_cb, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(label(back, &lv_font_montserrat_14, pal::TEXT, LV_SYMBOL_LEFT));
+  icon_button(header, 40, 32, &rb_font_16, pal::TEXT, LV_SYMBOL_LEFT, back_clicked_cb);
 
-  dot(header, 10, p.ok ? accent : pal::RED);
-  lv_obj_t* name = label(header, &lv_font_montserrat_20, pal::TEXT, p.name);
+  mark(header, 20, p.id, accent, p.ok);
+  lv_obj_t* name = label(header, &rb_font_20, pal::TEXT, p.name);
   lv_obj_set_flex_grow(name, 1);
-  label(header, &lv_font_montserrat_12, pal::MUTED, p.plan);
+  label(header, &rb_font_12, pal::MUTED, p.plan);
 
   lv_obj_t* list = box(scr);
   // Clickable so it can be dragged; taps on it do not leave the page.
@@ -799,16 +1061,16 @@ static void build_detail(int index) {
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW_WRAP);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(row, 4, 0);
-    label(row, &lv_font_montserrat_14, pal::TEXT, w.label);
+    label(row, &rb_font_14, pal::TEXT, w.label);
     if (w.used >= 0) {
       snprintf(buf, sizeof buf, "%d%%", w.used);
     } else {
       snprintf(buf, sizeof buf, "--");
     }
-    label(row, &lv_font_montserrat_14, w.used >= 0 ? level_color(w.used, pal::TEXT) : pal::MUTED, buf);
+    label(row, &rb_font_14, w.used >= LEVEL_WARN ? level_color(w.used) : w.used >= 0 ? pal::TEXT : pal::MUTED, buf);
     lv_obj_t* bar = make_bar(row, 8);
     lv_bar_set_value(bar, w.used > 0 ? w.used : 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(bar, C(level_color(w.used, accent)), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, C(level_color(w.used)), LV_PART_INDICATOR);
     fmt_reset(w, buf, sizeof buf);
     if (buf[0]) {
       char at[16];
@@ -820,18 +1082,18 @@ static void build_detail(int index) {
       } else {
         snprintf(line, sizeof line, "%s  (%s)", buf, at);
       }
-      label(row, &lv_font_montserrat_12, pal::MUTED, line);
+      label(row, &rb_font_12, pal::MUTED, line);
     }
   }
-  if (p.window_count == 0) label(list, &lv_font_montserrat_14, pal::MUTED, tr(S_NO_LIMITS));
+  if (p.window_count == 0) label(list, &rb_font_14, pal::MUTED, tr(S_NO_LIMITS));
   if (!p.ok && p.error[0]) {
-    lv_obj_t* err = label(list, &lv_font_montserrat_12, pal::RED, p.error);
+    lv_obj_t* err = label(list, &rb_font_12, pal::RED, p.error);
     lv_obj_set_width(err, LV_PCT(100));
     lv_label_set_long_mode(err, LV_LABEL_LONG_WRAP);
   }
   if (p.account[0]) {
     snprintf(buf, sizeof buf, "%s: %s", tr(S_ACCOUNT), p.account);
-    lv_obj_t* acc = label(list, &lv_font_montserrat_12, pal::FAINT, buf);
+    lv_obj_t* acc = label(list, &rb_font_12, pal::FAINT, buf);
     lv_obj_set_width(acc, LV_PCT(100));
     lv_label_set_long_mode(acc, LV_LABEL_LONG_DOT);
   }
@@ -839,10 +1101,10 @@ static void build_detail(int index) {
     char money[16];
     fmt_money(p.cost30, money, sizeof money);
     snprintf(buf, sizeof buf, "%s: %s", tr(S_COST_30), money);
-    label(list, &lv_font_montserrat_12, pal::MUTED, buf);
+    label(list, &rb_font_12, pal::MUTED, buf);
   }
   fmt_ago(p.updated, buf, sizeof buf);
-  if (buf[0]) label(list, &lv_font_montserrat_12, pal::FAINT, buf);
+  if (buf[0]) label(list, &rb_font_12, pal::FAINT, buf);
 
   lv_obj_t* old = g_detail;
   g_detail = scr;
@@ -885,12 +1147,12 @@ static lv_obj_t* plain_screen() {
   return scr;
 }
 
-static lv_obj_t* round_button(lv_obj_t* parent, const char* text, bool primary, lv_event_cb_t cb) {
+static lv_obj_t* text_button(lv_obj_t* parent, const char* text, bool primary, lv_event_cb_t cb) {
   lv_obj_t* b = lv_obj_create(parent);
   lv_obj_remove_style_all(b);
-  lv_obj_set_size(b, LV_SIZE_CONTENT, 34);
-  lv_obj_set_style_pad_hor(b, 18, 0);
-  lv_obj_set_style_radius(b, 17, 0);
+  lv_obj_set_size(b, LV_SIZE_CONTENT, 38);
+  lv_obj_set_style_pad_hor(b, 20, 0);
+  lv_obj_set_style_radius(b, BTN_RADIUS, 0);
   lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
   lv_obj_set_style_bg_color(b, C(primary ? 0x8A5A40 : pal::CARD), 0);
   lv_obj_set_style_bg_color(b, C(primary ? 0xA06A4C : pal::CARD_EDGE), LV_STATE_PRESSED);
@@ -898,7 +1160,7 @@ static lv_obj_t* round_button(lv_obj_t* parent, const char* text, bool primary, 
   lv_obj_set_style_border_color(b, C(pal::CARD_EDGE), 0);
   lv_obj_set_ext_click_area(b, 6);
   lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t* l = label(b, &lv_font_montserrat_14, primary ? pal::TEXT : pal::MUTED, text);
+  lv_obj_t* l = label(b, &rb_font_14, primary ? pal::TEXT : pal::MUTED, text);
   lv_obj_center(l);
   return b;
 }
@@ -915,6 +1177,167 @@ static void close_costs() {
   lv_obj_delete_delayed(old, 250);
 }
 
+// Hand-drawn look: one stacked bar per day, each tool's part hatched in its colour with a
+// bright top edge; today stands out, the busiest day and today carry their amount, and a
+// dashed line marks the daily average.
+static void hatch(lv_layer_t* layer, const lv_area_t& a, uint32_t color, lv_opa_t opa) {
+  const lv_area_t saved = layer->_clip_area;
+  lv_area_t clip = {max(a.x1, saved.x1), max(a.y1, saved.y1), min(a.x2, saved.x2), min(a.y2, saved.y2)};
+  if (clip.x1 > clip.x2 || clip.y1 > clip.y2) return;
+  layer->_clip_area = clip;
+  lv_draw_line_dsc_t ln;
+  lv_draw_line_dsc_init(&ln);
+  ln.color = C(color);
+  ln.opa = opa;
+  ln.width = 1;
+  int32_t h = lv_area_get_height(&a);
+  for (int32_t x = a.x1 - h; x <= a.x2; x += 5) {
+    ln.p1.x = x;
+    ln.p1.y = a.y2 + 1;
+    ln.p2.x = x + h + 1;
+    ln.p2.y = a.y1;
+    lv_draw_line(layer, &ln);
+  }
+  layer->_clip_area = saved;
+}
+
+// Small text centred on cx (kept inside `bounds`), optionally on a pill so lines stay readable.
+static void chart_text(lv_layer_t* layer, const lv_area_t& bounds, int32_t cx, int32_t bottom, const char* text,
+                       uint32_t color, bool pill) {
+  lv_point_t size;
+  lv_text_get_size(&size, text, &rb_font_12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  const int32_t pad = pill ? 4 : 0;
+  int32_t x1 = cx - size.x / 2 - pad;
+  x1 = max(bounds.x1, min(x1, bounds.x2 - size.x - 2 * pad));
+  lv_area_t a = {x1 + pad, bottom - size.y, x1 + pad + size.x - 1, bottom - 1};
+  if (pill) {
+    lv_draw_rect_dsc_t r;
+    lv_draw_rect_dsc_init(&r);
+    r.bg_color = C(pal::BG);
+    r.border_color = C(pal::CARD_EDGE);
+    r.border_width = 1;
+    r.radius = 4;
+    lv_area_t p = {a.x1 - pad, a.y1 - 1, a.x2 + pad, a.y2 + 1};
+    lv_draw_rect(layer, &r, &p);
+  }
+  lv_draw_label_dsc_t d;
+  lv_draw_label_dsc_init(&d);
+  d.font = &rb_font_12;
+  d.color = C(color);
+  d.text = text;
+  d.text_local = 1;
+  lv_draw_label(layer, &d, &a);
+}
+
+static void cost_chart_draw_cb(lv_event_t* e) {
+  const CostData& c = g_state.cost;
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t box_a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &box_a);
+
+  int32_t total[COST_DAYS] = {};
+  int32_t max_v = 0, sum = 0, max_d = COST_DAYS - 1;
+  for (int d = 0; d < COST_DAYS; d++) {
+    for (int s = 0; s < c.series_count; s++) total[d] += max<int32_t>(0, c.series[s].days[d]);
+    sum += total[d];
+    if (total[d] > max_v) {
+      max_v = total[d];
+      max_d = d;
+    }
+  }
+  const int32_t top = box_a.y1 + 16;  // room for the amount over the tallest bar
+  const int32_t base = box_a.y2 - 1;
+  const int32_t span = max<int32_t>(1, base - top);
+  const int32_t slot = lv_area_get_width(&box_a) / COST_DAYS;
+  const int32_t gap = max<int32_t>(3, slot / 4);
+  const int32_t x0 = box_a.x1 + (lv_area_get_width(&box_a) - slot * COST_DAYS) / 2;
+  auto y_of = [&](int32_t v) { return base - (int32_t)((int64_t)v * span / max<int32_t>(1, max_v)); };
+
+  // baseline
+  lv_draw_line_dsc_t ln;
+  lv_draw_line_dsc_init(&ln);
+  ln.color = C(pal::CARD_EDGE);
+  ln.width = 1;
+  ln.p1.x = box_a.x1;
+  ln.p1.y = base + 1;
+  ln.p2.x = box_a.x2;
+  ln.p2.y = base + 1;
+  lv_draw_line(layer, &ln);
+
+  lv_draw_rect_dsc_t r;
+  for (int d = 0; d < COST_DAYS; d++) {
+    const bool today = d == COST_DAYS - 1;
+    const int32_t x1 = x0 + d * slot + gap / 2;
+    const int32_t x2 = x1 + slot - gap - 1;
+    if (total[d] <= 0) {
+      // empty day: a faint stub keeps the rhythm of the row
+      lv_draw_rect_dsc_init(&r);
+      r.bg_color = C(pal::TRACK);
+      r.radius = 1;
+      lv_area_t a = {x1, base - 2, x2, base};
+      lv_draw_rect(layer, &r, &a);
+      continue;
+    }
+    int32_t acc = 0;
+    int32_t bar_top = base;
+    uint32_t cap_color = pal::MUTED;  // colour of the tool with the largest share
+    int32_t cap_v = 0;
+    for (int s = 0; s < c.series_count; s++) {
+      int32_t v = max<int32_t>(0, c.series[s].days[d]);
+      if (v <= 0) continue;
+      int32_t y2 = y_of(acc);
+      acc += v;
+      int32_t y1 = min(y_of(acc), y2 - 1);
+      lv_area_t a = {x1, y1, x2, y2};
+      lv_draw_rect_dsc_init(&r);
+      r.bg_color = C(c.series[s].color);
+      r.bg_opa = today ? LV_OPA_40 : LV_OPA_20;
+      r.border_color = C(c.series[s].color);
+      r.border_opa = today ? LV_OPA_COVER : LV_OPA_60;
+      r.border_width = 1;
+      r.radius = 2;
+      lv_draw_rect(layer, &r, &a);
+      hatch(layer, a, c.series[s].color, today ? LV_OPA_80 : LV_OPA_50);
+      bar_top = y1;
+      if (v > cap_v) {
+        cap_v = v;
+        cap_color = c.series[s].color;
+      }
+    }
+    // bright cap, like a pencil stroke along the top
+    lv_draw_rect_dsc_init(&r);
+    r.bg_color = lv_color_lighten(C(cap_color), LV_OPA_50);
+    r.radius = 1;
+    lv_area_t cap = {x1, bar_top, x2, bar_top + 1};
+    lv_draw_rect(layer, &r, &cap);
+
+    if (d == max_d || today) {
+      char money[16];
+      fmt_money(total[d], money, sizeof money);
+      chart_text(layer, box_a, (x1 + x2) / 2, bar_top - 2, money, today ? pal::AMBER : pal::TEXT, false);
+    }
+  }
+
+  // daily average
+  if (sum > 0) {
+    int32_t avg = sum / COST_DAYS;
+    int32_t y = y_of(avg);
+    ln.color = C(pal::MUTED);
+    ln.opa = LV_OPA_70;
+    ln.dash_width = 4;
+    ln.dash_gap = 3;
+    ln.p1.x = box_a.x1;
+    ln.p1.y = y;
+    ln.p2.x = box_a.x2;
+    ln.p2.y = y;
+    lv_draw_line(layer, &ln);
+    char money[16], line[32];
+    fmt_money(avg, money, sizeof money);
+    snprintf(line, sizeof line, tr(S_AVG_DAY), money);
+    chart_text(layer, box_a, box_a.x1, y - 3, line, pal::MUTED, true);
+  }
+}
+
 static void build_costs() {
   const CostData& c = g_state.cost;
   lv_obj_t* scr = plain_screen();
@@ -928,19 +1351,11 @@ static void build_costs() {
   lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(header, 8, 0);
-  lv_obj_t* back = lv_obj_create(header);
-  lv_obj_remove_style_all(back);
-  lv_obj_set_size(back, 34, 28);
-  lv_obj_set_style_radius(back, 14, 0);
-  lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(back, C(pal::CARD), 0);
-  lv_obj_set_style_bg_color(back, C(pal::CARD_EDGE), LV_STATE_PRESSED);
-  lv_obj_set_ext_click_area(back, 8);
-  lv_obj_add_event_cb(back, [](lv_event_t*) { close_costs(); }, LV_EVENT_CLICKED, nullptr);
-  lv_obj_center(label(back, &lv_font_montserrat_14, pal::TEXT, LV_SYMBOL_LEFT));
-  lv_obj_t* title = label(header, &lv_font_montserrat_20, pal::TEXT, tr(S_COSTS));
+  icon_button(header, 40, 32, &rb_font_16, pal::TEXT, LV_SYMBOL_LEFT,
+              [](lv_event_t*) { close_costs(); });
+  lv_obj_t* title = label(header, &rb_font_20, pal::TEXT, tr(S_COSTS));
   lv_obj_set_flex_grow(title, 1);
-  label(header, &lv_font_montserrat_12, pal::MUTED, tr(S_API_VALUE));
+  label(header, &rb_font_12, pal::MUTED, tr(S_API_VALUE));
 
   // headline numbers
   lv_obj_t* tiles = box(scr);
@@ -962,9 +1377,9 @@ static void build_costs() {
     lv_obj_set_style_radius(tile, 10, 0);
     lv_obj_set_style_pad_all(tile, 6, 0);
     lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-    label(tile, &lv_font_montserrat_12, pal::MUTED, tr(t.caption));
+    label(tile, &rb_font_12, pal::MUTED, tr(t.caption));
     fmt_money(t.cents, money, sizeof money);
-    label(tile, g_landscape ? &lv_font_montserrat_16 : &lv_font_montserrat_14, pal::TEXT, money);
+    label(tile, g_landscape ? &rb_font_16 : &rb_font_14, pal::TEXT, money);
   }
 
   // daily bars, one colour per tool
@@ -975,50 +1390,16 @@ static void build_costs() {
   lv_obj_set_style_pad_top(area, 8, 0);
   lv_obj_set_flex_flow(area, LV_FLEX_FLOW_COLUMN);
 
-  int32_t max_v = 0;
-  for (int s = 0; s < c.series_count; s++)
-    for (int d = 0; d < COST_DAYS; d++) max_v = max(max_v, c.series[s].days[d]);
-  static const int32_t steps[] = {50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000};
-  int32_t step = 1000000;
-  for (int32_t s : steps) {
-    if (max_v <= s * 3) {
-      step = s;
-      break;
-    }
-  }
-
-  lv_obj_t* ch = lv_chart_create(area);
-  lv_obj_remove_flag(ch, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_t* ch = box(area);
   lv_obj_set_width(ch, LV_PCT(100));
   lv_obj_set_flex_grow(ch, 1);
-  lv_obj_set_style_bg_opa(ch, LV_OPA_TRANSP, 0);
-  lv_obj_set_style_border_width(ch, 0, 0);
-  lv_obj_set_style_radius(ch, 0, 0);
-  lv_obj_set_style_pad_all(ch, 0, 0);
-  lv_obj_set_style_line_color(ch, C(pal::CARD_EDGE), LV_PART_MAIN);
-  lv_obj_set_style_line_width(ch, 1, LV_PART_MAIN);
-  lv_obj_set_style_pad_column(ch, g_landscape ? 6 : 4, LV_PART_MAIN);  // gap between days
-  lv_obj_set_style_pad_column(ch, 1, LV_PART_ITEMS);                    // gap between tools
-  lv_obj_set_style_radius(ch, 2, LV_PART_ITEMS);
-  lv_chart_set_type(ch, LV_CHART_TYPE_BAR);
-  lv_chart_set_point_count(ch, COST_DAYS);
-  lv_chart_set_div_line_count(ch, 4, 0);
-  lv_chart_set_range(ch, LV_CHART_AXIS_PRIMARY_Y, 0, step * 3);
-  for (int s = 0; s < c.series_count; s++) {
-    lv_chart_series_t* ser = lv_chart_add_series(ch, C(c.series[s].color), LV_CHART_AXIS_PRIMARY_Y);
-    for (int d = 0; d < COST_DAYS; d++) lv_chart_set_value_by_id(ch, ser, d, c.series[s].days[d]);
-  }
-  lv_chart_refresh(ch);
-  fmt_money(step * 3, money, sizeof money);
-  lv_obj_t* top = label(ch, &lv_font_montserrat_12, pal::FAINT, money);
-  lv_obj_add_flag(top, LV_OBJ_FLAG_FLOATING);
-  lv_obj_align(top, LV_ALIGN_TOP_LEFT, 0, 2);
+  lv_obj_add_event_cb(ch, cost_chart_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
 
   lv_obj_t* xrow = box(area);
   lv_obj_set_size(xrow, LV_PCT(100), LV_SIZE_CONTENT);
   lv_obj_set_flex_flow(xrow, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(xrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-  for (int i = 0; i < 3; i++) label(xrow, &lv_font_montserrat_12, pal::MUTED, c.x_labels[i]);
+  for (int i = 0; i < 3; i++) label(xrow, &rb_font_12, pal::MUTED, c.x_labels[i]);
 
   // legend: identity never by colour alone
   lv_obj_t* legend = box(scr);
@@ -1029,10 +1410,10 @@ static void build_costs() {
   lv_obj_set_flex_align(legend, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   char line[48];
   for (int s = 0; s < c.series_count; s++) {
-    dot(legend, 8, c.series[s].color);
+    mark(legend, 12, c.series[s].name, c.series[s].color);
     fmt_money(c.series[s].month, money, sizeof money);
     snprintf(line, sizeof line, "%s %s%s", c.series[s].name, money, s + 1 < c.series_count ? "   " : "");
-    label(legend, &lv_font_montserrat_12, pal::TEXT, line);
+    label(legend, &rb_font_12, pal::TEXT, line);
   }
 
   lv_obj_t* old = g_costs;
@@ -1048,6 +1429,152 @@ static void open_costs() {
   g_costs_timeout = lv_timer_create([](lv_timer_t*) { close_costs(); }, 45000, nullptr);
   lv_timer_set_repeat_count(g_costs_timeout, 1);
   lv_timer_set_auto_delete(g_costs_timeout, false);
+}
+
+// -------------------------------------------------------------- launcher ---
+static lv_obj_t* g_launcher = nullptr;
+static lv_obj_t* g_launcher_clock = nullptr;
+static lv_timer_t* g_launcher_timeout = nullptr;
+
+static void close_launcher() {
+  if (!g_launcher || lv_screen_active() != g_launcher) return;
+  if (g_launcher_timeout) lv_timer_pause(g_launcher_timeout);
+  lv_screen_load_anim(g_home, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 200, 0, false);
+}
+
+// Empty slot for a future app: a dashed outline, sketched rather than boxed.
+static void slot_draw_cb(lv_event_t* e) {
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  lv_draw_line_dsc_t l;
+  lv_draw_line_dsc_init(&l);
+  l.color = C(pal::CARD_EDGE);
+  l.width = 1;
+  l.dash_width = 5;
+  l.dash_gap = 4;
+  const int32_t k = 8;  // open corners
+  const int32_t seg[4][4] = {{a.x1 + k, a.y1, a.x2 - k, a.y1},
+                             {a.x1 + k, a.y2, a.x2 - k, a.y2},
+                             {a.x1, a.y1 + k, a.x1, a.y2 - k},
+                             {a.x2, a.y1 + k, a.x2, a.y2 - k}};
+  for (const auto& sgm : seg) {
+    l.p1.x = sgm[0];
+    l.p1.y = sgm[1];
+    l.p2.x = sgm[2];
+    l.p2.y = sgm[3];
+    lv_draw_line(layer, &l);
+  }
+}
+
+static lv_obj_t* app_tile(lv_obj_t* parent, int w, int h) {
+  lv_obj_t* t = lv_obj_create(parent);
+  lv_obj_remove_style_all(t);
+  lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_size(t, w, h);
+  lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(t, 8, 0);
+  return t;
+}
+
+static void build_launcher() {
+  g_launcher = plain_screen();
+  lv_obj_set_flex_flow(g_launcher, LV_FLEX_FLOW_COLUMN);
+
+  lv_obj_t* header = box(g_launcher);
+  lv_obj_set_size(header, LV_PCT(100), HEADER_H);
+  lv_obj_set_style_pad_hor(header, 12, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  label(header, &rb_font_20, pal::TEXT, tr(S_APPS));
+  g_launcher_clock = label(header, &rb_font_20, pal::MUTED, "--:--");
+
+  lv_obj_t* grid = box(g_launcher);
+  lv_obj_set_width(grid, LV_PCT(100));
+  lv_obj_set_flex_grow(grid, 1);
+  lv_obj_set_style_pad_all(grid, 12, 0);
+  lv_obj_set_style_pad_gap(grid, 10, 0);
+  lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+  lv_obj_set_style_pad_bottom(grid, 24, 0);  // leave the swipe hint free
+  lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+  const int cols = g_landscape ? 3 : 2;
+  const int tw = (g_w - 24 - 10 * (cols - 1)) / cols;
+  const int th = g_landscape ? 112 : 116;
+
+  // the usage tracker
+  lv_obj_t* t = app_tile(grid, tw, th);
+  lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_radius(t, 10, 0);
+  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(t, C(pal::CARD), 0);
+  lv_obj_set_style_bg_color(t, C(pal::CARD_EDGE), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(t, 1, 0);
+  lv_obj_set_style_border_color(t, C(pal::CARD_EDGE), 0);
+  lv_obj_add_event_cb(t, [](lv_event_t*) { close_launcher(); }, LV_EVENT_CLICKED, nullptr);
+  lv_obj_t* icon = box(t);
+  lv_obj_set_size(icon, 58, 58);
+  lv_obj_set_style_radius(icon, 14, 0);
+  lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(icon, C(0x4A3426), 0);
+  lv_obj_set_style_bg_grad_color(icon, C(0x2A1F18), 0);
+  lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_border_width(icon, 1, 0);
+  lv_obj_set_style_border_color(icon, C(0x5A4232), 0);
+  lv_obj_add_event_cb(icon, tracker_icon_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+  label(t, &rb_font_14, pal::TEXT, tr(S_APP_TRACKER));
+
+  // room for the next apps
+  for (int i = 1; i < cols; i++) {
+    lv_obj_t* slot = app_tile(grid, tw, th);
+    lv_obj_add_event_cb(slot, slot_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+  }
+
+  lv_obj_t* hint = label(g_launcher, &rb_font_12, pal::FAINT, LV_SYMBOL_DOWN);
+  lv_obj_add_flag(hint, LV_OBJ_FLAG_FLOATING);
+  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -4);
+
+  // Unattended, the display always goes back to the tracker.
+  g_launcher_timeout = lv_timer_create([](lv_timer_t*) { close_launcher(); }, 45000, nullptr);
+  lv_timer_pause(g_launcher_timeout);
+}
+
+static void open_launcher() {
+  if (lv_screen_active() != g_home) return;
+  lv_label_set_text(g_launcher_clock, lv_label_get_text(g_clock));
+  lv_timer_reset(g_launcher_timeout);
+  lv_timer_resume(g_launcher_timeout);
+  lv_screen_load_anim(g_launcher, LV_SCR_LOAD_ANIM_MOVE_TOP, 220, 0, false);
+}
+
+bool ui_on_touch(bool pressed, int32_t x, int32_t y) {
+  static bool down = false, fired = false;
+  static int32_t start_y = 0;
+  static lv_obj_t* start_screen = nullptr;
+  if (!pressed) {
+    bool was = fired;
+    down = fired = false;
+    return was;
+  }
+  if (fired) return true;  // keep the rest of this swipe away from the widgets
+  if (!down) {
+    down = true;
+    start_y = y;
+    start_screen = lv_screen_active();
+    if (start_screen == g_launcher && g_launcher_timeout) lv_timer_reset(g_launcher_timeout);
+    return false;
+  }
+  if (start_screen == g_home && lv_screen_active() == g_home && start_y >= g_h - SWIPE_ZONE &&
+      start_y - y >= SWIPE_DIST) {
+    fired = true;
+    open_launcher();
+  } else if (start_screen == g_launcher && lv_screen_active() == g_launcher && y - start_y >= SWIPE_DIST) {
+    fired = true;
+    close_launcher();
+  }
+  (void)x;
+  return fired;
 }
 
 // ----------------------------------------------------------- search/setup ---
@@ -1085,12 +1612,12 @@ static void build_search() {
   lv_obj_align(g_search_buddy.face, LV_ALIGN_BOTTOM_MID, 0, 0);
   buddy_set_mood(g_search_buddy, Mood::Neutral);
 
-  g_search_title = label(g_search, &lv_font_montserrat_20, pal::PEACH, tr(S_SEARCH_TITLE));
-  g_search_body = label(g_search, &lv_font_montserrat_14, pal::MUTED, tr(S_SEARCH_BODY));
+  g_search_title = label(g_search, &rb_font_20, pal::PEACH, tr(S_SEARCH_TITLE));
+  g_search_body = label(g_search, &rb_font_14, pal::MUTED, tr(S_SEARCH_BODY));
   lv_obj_set_width(g_search_body, g_landscape ? 260 : g_w - 28);
   lv_label_set_long_mode(g_search_body, LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(g_search_body, LV_TEXT_ALIGN_CENTER, 0);
-  g_search_help = round_button(g_search, tr(S_GET_APP), false, [](lv_event_t*) { show_setup(); });
+  g_search_help = text_button(g_search, tr(S_GET_APP), false, [](lv_event_t*) { show_setup(); });
   lv_obj_set_style_margin_top(g_search_help, 4, 0);
 
   start_search_anim();
@@ -1134,15 +1661,15 @@ static void build_setup() {
   lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, g_landscape ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER,
                         g_landscape ? LV_FLEX_ALIGN_START : LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_row(col, 6, 0);
-  lv_obj_t* title = label(col, &lv_font_montserrat_16, pal::PEACH, tr(S_SETUP_TITLE));
-  lv_obj_t* body = label(col, &lv_font_montserrat_12, pal::TEXT, tr(S_SETUP_BODY));
-  lv_obj_t* url = label(col, &lv_font_montserrat_12, pal::PEACH, g_landscape ? RB_APP_URL_SHORT : RB_APP_URL_WIDE);
+  lv_obj_t* title = label(col, &rb_font_16, pal::PEACH, tr(S_SETUP_TITLE));
+  lv_obj_t* body = label(col, &rb_font_12, pal::TEXT, tr(S_SETUP_BODY));
+  lv_obj_t* url = label(col, &rb_font_12, pal::PEACH, g_landscape ? RB_APP_URL_SHORT : RB_APP_URL_WIDE);
   for (lv_obj_t* l : {title, body, url}) {
     lv_obj_set_width(l, LV_PCT(100));
     lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(l, g_landscape ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_CENTER, 0);
   }
-  lv_obj_t* ok = round_button(col, tr(S_SETUP_OK), true, [](lv_event_t*) {
+  lv_obj_t* ok = text_button(col, tr(S_SETUP_OK), true, [](lv_event_t*) {
     g_setup_seen = true;
     lv_screen_load_anim(g_search, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 220, 0, false);
   });
@@ -1205,6 +1732,7 @@ void ui_init(bool landscape, bool paired) {
   g_w = lv_display_get_horizontal_resolution(d);
   g_h = lv_display_get_vertical_resolution(d);
   build_home();
+  build_launcher();
   build_search();
   build_setup();
   lv_screen_load(g_search);
@@ -1263,8 +1791,9 @@ void ui_tick() {
   }
   int64_t newest = 0;
   for (int i = 0; i < g_state.provider_count; i++) newest = max(newest, g_state.providers[i].updated);
-  fmt_ago(newest, buf, sizeof buf);
+  fmt_age_short(newest, buf, sizeof buf);
   lv_label_set_text(g_updated, buf);
+  if (g_launcher_clock) lv_label_set_text(g_launcher_clock, lv_label_get_text(g_clock));
 }
 
 void ui_set_link(LinkState link) {

@@ -64,10 +64,18 @@ pub fn flash(port_name: &str, report: &mut dyn FnMut(f32, &str)) -> anyhow::Resu
         .unwrap_or(UsbPortInfo { vid: 0, pid: 0, serial_number: None, manufacturer: None, product: None });
 
     report(0.0, "connecting");
-    let serial = serialport::new(port_name, 115_200)
-        .flow_control(FlowControl::None)
-        .open_native()
-        .with_context(|| format!("open {port_name}"))?;
+    // Windows can take a moment to release a port that was just closed ("access denied").
+    let mut tries = 0;
+    let serial = loop {
+        match serialport::new(port_name, 115_200).flow_control(FlowControl::None).open_native() {
+            Ok(s) => break s,
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(400));
+            }
+            Err(e) => return Err(e).with_context(|| format!("open {port_name}")),
+        }
+    };
     let connection = Connection::new(
         serial,
         usb,

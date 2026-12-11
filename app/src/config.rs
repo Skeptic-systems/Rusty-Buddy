@@ -12,10 +12,22 @@ pub enum Language {
     De,
 }
 
+/// Light or dark settings window. `System` follows the OS and falls back to dark
+/// when the OS does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub language: Language,
+    pub theme: Theme,
     /// Start with the OS session.
     pub autostart: bool,
     /// How often usage is read from each provider, in seconds.
@@ -47,6 +59,8 @@ pub struct DisplayConfig {
     pub quiet_hours: QuietHours,
     /// Fixed serial port, e.g. "COM5" or "/dev/ttyACM0". Empty = auto-detect.
     pub port: String,
+    /// Show where the display senses the finger (red dot + coordinates) and log touches.
+    pub touch_debug: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71,6 +85,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: Language::En,
+            theme: Theme::System,
             autostart: true,
             poll_interval_secs: 180,
             providers: ProvidersConfig::default(),
@@ -92,9 +107,10 @@ impl Default for DisplayConfig {
             brightness: 170,
             rotation: 1,
             idle_timeout_secs: 120,
-            follow_monitor_power: true,
+            follow_monitor_power: false,
             quiet_hours: QuietHours::default(),
             port: String::new(),
+            touch_debug: false,
         }
     }
 }
@@ -205,6 +221,7 @@ mod tests {
         assert_eq!(cfg.display.rotation, 1);
         assert!(cfg.providers.claude);
         assert_eq!(cfg.language, Language::En);
+        assert_eq!(cfg.theme, Theme::System);
     }
 
     #[test]

@@ -139,11 +139,6 @@ fn normalize(model: &str) -> String {
     m
 }
 
-/// Whether two log model names refer to the same model.
-pub fn same_model(a: &str, b: &str) -> bool {
-    normalize(a) == normalize(b)
-}
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct PriceCache {
     fetched_at: i64,

@@ -15,5 +15,8 @@ void ui_on_state();
 // Call about once per second: clock, countdowns, "updated x min ago".
 void ui_tick();
 void ui_set_link(LinkState link);
+// Feed every touch sample here before LVGL sees it. Returns true while a launcher swipe
+// owns the finger; report "released" to LVGL then so no widget reacts to it.
+bool ui_on_touch(bool pressed, int32_t x, int32_t y);
 // Set by main: invoked when the user taps the refresh button.
 extern void (*ui_on_refresh_request)();

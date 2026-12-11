@@ -26,6 +26,10 @@ static void flush_cb(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
 }
 
 static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
+  if (ui_on_touch(touch_x >= 0, touch_x, touch_y)) {
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
   if (touch_x >= 0) {
     data->point.x = touch_x;
     data->point.y = touch_y;
@@ -62,6 +66,17 @@ static void tap(int x, int y) {
   run(120);
   touch_x = -1;
   run(400);
+}
+
+// Finger down at (x, y0), drag to y1, lift.
+static void swipe(int x, int y0, int y1) {
+  touch_x = x;
+  for (int i = 0; i <= 10; i++) {
+    touch_y = y0 + (y1 - y0) * i / 10;
+    run(20);
+  }
+  touch_x = -1;
+  run(600);
 }
 
 static void provider(Provider& p, const char* id, const char* name, const char* plan, uint32_t color, int u0,
@@ -153,6 +168,13 @@ int main(int argc, char** argv) {
   memcpy(c.series[1].days, codex, sizeof codex);
   ui_on_state();
   snprintf(path, sizeof path, "%s-1-home.ppm", out);
+  shot(path);
+
+  swipe(W / 2, H - 6, H - 120);  // up from the bottom edge: app launcher
+  snprintf(path, sizeof path, "%s-6-launcher.ppm", out);
+  shot(path);
+  swipe(W / 2, 80, 200);  // down: back to the tracker
+  snprintf(path, sizeof path, "%s-7-back.ppm", out);
   shot(path);
 
   tap(W - 61, H - 13);  // "$" button in the footer

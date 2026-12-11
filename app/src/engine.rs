@@ -135,10 +135,13 @@ fn paired_marker() -> std::path::PathBuf {
     crate::paths::data_dir().join("display-paired")
 }
 
-fn ascii(s: &str) -> String {
+/// Text for the display. Firmware from 0.1.5 on has Latin-1 glyphs (ä, ö, ü, ß, é ...);
+/// older firmware only ASCII, so umlauts are spelled out there.
+fn display_text(s: &str, latin1: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
+            c if latin1 && ('\u{A0}'..='\u{FF}').contains(&c) => out.push(c),
             'ä' => out.push_str("ae"),
             'ö' => out.push_str("oe"),
             'ü' => out.push_str("ue"),
@@ -279,6 +282,7 @@ impl Engine {
             rotation: d.rotation,
             idle_timeout_secs: d.idle_timeout_secs,
             lang: if self.lang() == Language::De { "de" } else { "en" },
+            touch_debug: d.touch_debug,
         }));
         let _ = self.device.send(device::Cmd::PreferredPort(d.port.clone()));
         if !startup {
@@ -383,7 +387,11 @@ impl Engine {
                 self.dev.board = Some(hello.board.clone());
                 self.dev.last_error = None;
                 self.dev.unflashed_ports.retain(|p| *p != port);
+                let had_latin1 = self.display_latin1();
                 self.connected_fw = Some(hello.ver.clone());
+                if self.display_latin1() != had_latin1 {
+                    self.push_state();
+                }
                 self.flash.finished_ok = false;
                 if !self.paired {
                     self.paired = true;
@@ -543,13 +551,18 @@ impl Engine {
             Err(e) => {
                 s.failures = s.failures.saturating_add(1);
                 let backoff = match &e {
-                    // The server knows best; otherwise back off, but sooner while we have nothing to show.
-                    FetchError::RateLimited(Some(secs)) => Duration::from_secs((*secs).clamp(30, 1800)),
-                    FetchError::RateLimited(None) if s.usage.is_none() => {
-                        (Duration::from_secs(90) * 2u32.saturating_pow(s.failures - 1)).min(interval * 4)
-                    }
-                    FetchError::RateLimited(None) => {
-                        (interval * 2u32.saturating_pow(s.failures)).min(Duration::from_secs(1800))
+                    // Respect the server's hint, but back off further with every 429 in a row:
+                    // retrying on a short Retry-After keeps the limit alive. Sooner while we have
+                    // nothing to show.
+                    FetchError::RateLimited(hint) => {
+                        let (base, cap) = if s.usage.is_none() {
+                            (Duration::from_secs(60), Duration::from_secs(600))
+                        } else {
+                            (interval, Duration::from_secs(1800))
+                        };
+                        let grown = base * 2u32.saturating_pow((s.failures - 1).min(6));
+                        let server = Duration::from_secs(hint.unwrap_or(0));
+                        grown.min(cap).max(server).clamp(Duration::from_secs(30), Duration::from_secs(1800))
                     }
                     FetchError::Auth(_) => Duration::from_secs(300),
                     FetchError::Other(_) => {
@@ -566,10 +579,19 @@ impl Engine {
         self.push_state();
     }
 
-    fn short_error(&self, e: &FetchError) -> &'static str {
+    fn display_latin1(&self) -> bool {
+        self.connected_fw
+            .as_deref()
+            .and_then(|v| semver::Version::parse(v).ok())
+            .is_some_and(|v| v >= semver::Version::new(0, 1, 5))
+    }
+
+    fn short_error(&self, e: &FetchError, have_usage: bool) -> &'static str {
         let lang = self.lang();
         match e {
             FetchError::Auth(_) => tr(lang, "Login expired"),
+            // Keep showing the last numbers; with none yet, say why the card is empty.
+            FetchError::RateLimited(_) if !have_usage => tr(lang, "Busy, retrying"),
             FetchError::RateLimited(_) => "",
             FetchError::Other(err) => {
                 let text = format!("{err:#}").to_lowercase();
@@ -584,6 +606,7 @@ impl Engine {
 
     fn device_state(&self) -> Value {
         let lang = self.lang();
+        let latin1 = self.display_latin1();
         let now = providers::now_unix();
         let providers: Vec<Value> = self
             .slots
@@ -601,7 +624,7 @@ impl Engine {
                                 // A window whose reset time passed is empty until the next reading.
                                 let reset_passed = w.resets_at.is_some_and(|r| r <= now);
                                 json!({
-                                    "l": ascii(&providers::window_label(w, lang)),
+                                    "l": display_text(&providers::window_label(w, lang), latin1),
                                     "u": if reset_passed { Some(0) } else { w.used_percent.map(|u| u.round() as i64) },
                                     "r": if reset_passed { 0 } else { w.resets_at.unwrap_or(0) },
                                 })
@@ -613,11 +636,11 @@ impl Engine {
                 json!({
                     "id": s.id,
                     "name": s.name,
-                    "plan": ascii(usage.and_then(|u| u.plan.as_deref()).unwrap_or("")),
-                    "account": ascii(usage.and_then(|u| u.account.as_deref()).unwrap_or("")),
+                    "plan": display_text(usage.and_then(|u| u.plan.as_deref()).unwrap_or(""), latin1),
+                    "account": display_text(usage.and_then(|u| u.account.as_deref()).unwrap_or(""), latin1),
                     "color": format!("{:06X}", s.color),
                     "ok": s.ok,
-                    "err": ascii(s.error.as_ref().map(|e| self.short_error(e)).unwrap_or("")),
+                    "err": display_text(s.error.as_ref().map(|e| self.short_error(e, s.usage.is_some())).unwrap_or(""), latin1),
                     "upd": s.updated_at.unwrap_or(0),
                     "win": windows,
                     "c30": self
@@ -676,6 +699,7 @@ impl Engine {
 
     /// Compact cost block for the display: integer cents, last `DEVICE_COST_DAYS` days.
     fn device_costs(&self) -> Option<Value> {
+        let latin1 = self.display_latin1();
         let c = self.cost_summary.as_ref()?;
         if c.is_empty() {
             return None;
@@ -702,7 +726,7 @@ impl Engine {
             "t": cents(c.last(1)),
             "w": cents(c.last(7)),
             "m": cents(c.last(costs::DAYS)),
-            "x": [label(0), label(n / 2), ascii(tr(lang, "Today"))],
+            "x": [label(0), label(n / 2), display_text(tr(lang, "Today"), latin1)],
             "s": series,
         }))
     }

@@ -3768,6 +3768,7 @@ dependencies = [
  "image",
  "log",
  "notify-rust",
+ "raw-window-handle",
  "self-replace",
  "semver",
  "serde",

@@ -13,7 +13,7 @@ if [ ! -f obj/liblvgl.a ]; then
   wait
   ar rcs obj/liblvgl.a obj/*.o
 fi
-g++ -std=c++17 -O1 -DLV_CONF_INCLUDE_SIMPLE -Ishim -I../include -I$LVGL -I$LVGL/src sim.cpp ../src/ui.cpp obj/liblvgl.a -o obj/sim
+g++ -std=c++17 -O1 -DLV_CONF_INCLUDE_SIMPLE -Ishim -I../include -I$LVGL -I$LVGL/src sim.cpp ../src/ui.cpp ../src/fonts/*.c obj/liblvgl.a -o obj/sim
 for lang in en de; do
   ./obj/sim out/landscape-$lang 1 $lang
   ./obj/sim out/portrait-$lang 0 $lang

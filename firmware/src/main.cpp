@@ -6,13 +6,17 @@
 //     {"t":"state","now":..,"tz":..,"providers":[..],"cost":{..}} usage snapshot (also a heartbeat)
 //     {"t":"ping","now":..,"tz":..}                  heartbeat
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
-//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de"}
+//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","dbg":true}
+//                                                    dbg: touch debug overlay (not persisted)
 //   device -> host
 //     {"t":"hello","fw":"rusty-buddy","ver":"x.y.z","proto":1,...}
 //     {"t":"refresh"}                                user tapped the refresh button
+//     {"t":"touch","x":..,"y":..,"rx":..,"ry":..}    finger down (only in touch debug mode)
 //
-// Power: the backlight goes dark when the app says so, or when the app has been
-// silent for `timeout` seconds (PC off but USB still powered, app closed, ...).
+// Power: the screen stays on while a PC is on the other end of the USB cable. It goes
+// dark when the app says so (PC shuts down or sleeps, or an option the user turned on)
+// or when the USB host stops talking (PC off or asleep, USB port still powered).
+// An app that is merely silent (closed, crashed, updating) only changes the status line.
 // A tap on the dark screen shows it for a few seconds.
 
 #include <Arduino.h>
@@ -34,6 +38,7 @@ static Preferences prefs;
 static uint8_t cfg_brightness = 170;
 static uint32_t cfg_timeout_s = 120;
 static uint8_t cfg_rotation = 1;  // 1 = landscape, USB on the left
+static bool cfg_touch_debug = false;  // red dot + coordinates; set by the app, not persisted
 
 // ----------------------------------------------------------------- power ---
 static bool host_ever_seen = false;
@@ -57,11 +62,30 @@ static bool host_alive() {
   return host_ever_seen && (millis() - last_host_ms) < cfg_timeout_s * 1000UL;
 }
 
+// The USB host sends a start-of-frame every millisecond while the PC is running; a PC
+// that is off or asleep stops (even when the port keeps supplying power).
+constexpr uint32_t USB_GONE_MS = 3000;
+static bool usb_present = false;
+static uint32_t usb_seen_ms = 0;
+
+static void update_usb() {
+  bool plugged = Serial.isPlugged();
+  if (plugged) {
+    if (!usb_present && host_says_off) {
+      // The PC is back (after a shutdown or sleep): light up until the app says otherwise.
+      host_says_off = false;
+    }
+    usb_present = true;
+    usb_seen_ms = millis();
+  } else if (usb_present && millis() - usb_seen_ms > USB_GONE_MS) {
+    usb_present = false;
+  }
+}
+
 static bool screen_should_be_on() {
   if (peek_until_ms && (int32_t)(peek_until_ms - millis()) > 0) return true;
-  if (!host_ever_seen) return millis() < BOOT_GRACE_MS;
-  if (host_says_off) return false;
-  return host_alive();
+  if (!usb_present) return !host_ever_seen && millis() < BOOT_GRACE_MS;  // power bank, charger, PC off
+  return !host_says_off;
 }
 
 static void set_link(LinkState s) {
@@ -71,6 +95,7 @@ static void set_link(LinkState s) {
 }
 
 static void update_power() {
+  update_usb();
   if (host_ever_seen) {
     if (host_says_off) {
       set_link(LinkState::PcSleeping);
@@ -126,6 +151,7 @@ static void send_hello() {
   doc["bri"] = cfg_brightness;
   doc["timeout"] = cfg_timeout_s;
   doc["lang"] = g_state.lang == Lang::De ? "de" : "en";
+  doc["dbg"] = cfg_touch_debug;
   send_json(doc);
 }
 
@@ -234,6 +260,7 @@ static void apply_cfg(JsonDocument& doc) {
       restart = true;
     }
   }
+  if (doc["dbg"].is<bool>()) cfg_touch_debug = doc["dbg"].as<bool>();
   if (doc["lang"].is<const char*>()) {
     Lang l = strcmp(doc["lang"].as<const char*>(), "de") == 0 ? Lang::De : Lang::En;
     if (l != g_state.lang) {
@@ -283,7 +310,15 @@ static char rx_line[8192];
 static size_t rx_len = 0;
 static bool rx_overflow = false;
 
+static bool touch_down = false;        // finger currently on the glass (set by touch_cb)
+static uint32_t touch_down_since = 0;  // millis() when it went down
+
 static void poll_serial() {
+  // A state update rebuilds the detail and cost screens; doing that under a finger
+  // deletes the pressed object and the tap is lost. Leave the bytes in the RX buffer
+  // until the finger is lifted. Only for the length of a tap, though: a long press or a
+  // controller that keeps reporting a finger must never cut the link to the app.
+  if (touch_down && millis() - touch_down_since < 1500) return;
   while (Serial.available() > 0) {
     int c = Serial.read();
     if (c < 0) break;
@@ -312,9 +347,58 @@ static void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px) {
   lv_display_flush_ready(disp);
 }
 
+// Touch debug mode: a red dot follows the finger, coordinates on screen and over serial.
+static void touch_debug(bool touched, int32_t x, int32_t y) {
+  static lv_obj_t* dot = nullptr;
+  static lv_obj_t* lbl = nullptr;
+  static bool was = false;
+  if (!cfg_touch_debug) {
+    if (dot) {
+      lv_obj_delete(dot);
+      lv_obj_delete(lbl);
+      dot = lbl = nullptr;
+    }
+    was = false;
+    return;
+  }
+  if (!dot) {
+    dot = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(dot);
+    lv_obj_set_size(dot, 14, 14);
+    lv_obj_set_style_radius(dot, 7, 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_hex(0xFF0000), 0);
+    lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    lbl = lv_label_create(lv_layer_top());
+    lv_obj_set_style_bg_opa(lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(lbl, lv_color_hex(0xFFFF00), 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0x000000), 0);
+    lv_label_set_text(lbl, " touch debug ");
+    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 0);
+  }
+  if (touched) {
+    lv_obj_set_pos(dot, x - 7, y - 7);
+    lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    lgfx::touch_point_t raw;
+    int n = tft.getTouchRaw(&raw, 1);
+    char buf[48];
+    snprintf(buf, sizeof buf, " x%ld y%ld  raw %d,%d ", (long)x, (long)y, n ? raw.x : -1, n ? raw.y : -1);
+    lv_label_set_text(lbl, buf);
+    if (!was) Serial.printf("{\"t\":\"touch\",\"x\":%ld,\"y\":%ld,\"rx\":%d,\"ry\":%d}\n", (long)x, (long)y,
+                            n ? raw.x : -1, n ? raw.y : -1);
+  } else {
+    lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+  }
+  was = touched;
+}
+
 static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
-  int32_t x, y;
+  int32_t x = 0, y = 0;
   bool touched = tft.getTouch(&x, &y) > 0;
+  if (touched && !touch_down) touch_down_since = millis();
+  touch_down = touched;
+  touch_debug(touched, x, y);
   if (touched && (current_bri == 0 || panel_asleep || swallow_touch)) {
     // First tap on a dark screen only wakes it; it must not press a button.
     if (!swallow_touch && !screen_should_be_on()) peek_until_ms = millis() + peek_ms();
@@ -323,6 +407,10 @@ static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
     return;
   }
   if (!touched) swallow_touch = false;
+  if (ui_on_touch(touched, x, y)) {
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
   if (touched) {
     data->point.x = x;
     data->point.y = y;

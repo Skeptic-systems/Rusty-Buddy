@@ -26,11 +26,11 @@ A little desk display that shows how much of your AI coding limits you have used
 - **Costs.** Claude Code and Codex log every request with its token counts (`~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/**/*.jsonl`). The app adds them up per day and model and prices them with [LiteLLM's public price list](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json), fetched once a day, with a built-in table as fallback. The result is what the same usage would cost through the API; with a subscription you pay a flat fee. Only the bytes appended since the last scan are read, so a rescan takes milliseconds. Nothing leaves the PC except the request for the public price list.
 - **Display power.** The display turns off when:
   - the PC goes to sleep or shuts down (Windows: `WM_POWERBROADCAST` and `WM_ENDSESSION`; Linux: logind `PrepareForSleep` and `PrepareForShutdown` with a delay inhibitor);
-  - the monitors turn off (optional, Windows);
+  - the monitors turn off (optional, off by default, Windows);
   - quiet hours start (optional);
   - you switch it off in the tray menu.
 
-  The display also has its own safeguard: if it hears nothing from the app for 2 minutes, it turns its backlight off. That covers a PC that is off while its USB port still has power, and a crashed app. When the PC comes back, the display turns on again. While the display is dark, a tap shows it for 20 seconds.
+  Otherwise it stays on as long as it is plugged into a running PC, even while the app is closed or updating (the status line then says so). The display also watches the USB connection itself: when the PC stops talking on USB (off or asleep while the port still has power), it turns its backlight off, and it turns on again when the PC comes back. While the display is dark, a tap shows it for 20 seconds.
 - **Install, autostart, update.** Every release has these downloads:
   - Windows: the `.msi` installer, or the portable `.exe`. Run the `.exe` once from anywhere and it installs itself to `%LOCALAPPDATA%\Programs\Rusty Buddy` with a Start menu entry and an "Apps & features" entry.
   - Linux: a `.flatpak`, a `.deb` (Debian, Ubuntu, Mint), an `.rpm` (Fedora, openSUSE), or the plain binary, which installs itself to `~/.local/bin` with a `.desktop` file. The `.deb` and `.rpm` also install the USB permission rule for the display.
@@ -39,21 +39,25 @@ A little desk display that shows how much of your AI coding limits you have used
 - **Firmware.** The display firmware is built into the app. When you plug in an ESP32-S3 that does not run Rusty Buddy yet, the settings window opens by itself on first setup and offers **Set up display**: one click, through the chip's own USB. You don't need the Arduino IDE, PlatformIO or the BOOT button. Newer firmware that comes with an app update is installed automatically.
 - **Drivers.** None needed. The ESP32-S3 talks through its built-in USB serial port (USB CDC), which Windows 10/11 (`usbser.sys`) and Linux (`cdc_acm`) support out of the box. On Linux the only extra step is permission to open the port; the app handles that (see below).
 - **Language.** Everything is English by default. The settings window has German as an option; the display follows the app.
+- **Look.** The settings window follows the system's light or dark mode and starts dark when the system does not say. **General → Appearance** fixes it to light or dark.
 
 ## Using it
 
 1. Download the package for your system from the [latest release](../../releases/latest) and install it (or run the plain binary).
 2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
-3. Close the window. The app keeps running in the tray. Click the tray icon (Windows) or open the tray menu to see your usage, your costs, or the settings.
+3. Close the window. The app keeps running in the tray. The tray menu shows your usage and costs at a glance; the display shows them in full.
 
-In the settings window, **Costs ›** next to *Usage limits* opens the cost page: today, 7 and 30 days, a stacked bar chart per day (hover for details) and a breakdown per model. `rusty-buddy --costs` prints the same in a terminal.
+The settings window holds settings only: **Display** (connection, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
 
 On the display:
 - **Looking for the app:** until the app answers, the buddy looks left and right for it. A brand-new display that finds no app after a few seconds shows where to get it, as a link and a QR code. **OK, done!** goes back to searching. When the app answers, the buddy cheers *Found you!* and the dashboard appears.
-- **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. The buddy's face shows how close you are to your limits.
+- **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. Both turn green, yellow (from 60 %) or red (from 85 %) as the limit fills. The buddy's face shows how close you are to your limits.
+- **Apps:** swipe up from the bottom edge to see all apps on the display. The usage tracker is the first one, and the display always starts in it. Swipe down or tap it to go back.
 - **Detail view:** tap a card to see every limit window, including per-model weekly limits and the tool's API value over 30 days.
 - **Costs:** the **$** button at the bottom shows today, 7 and 30 days and a bar per day for the last two weeks.
 - **Refresh:** the ⟳ button at the bottom right reads the usage again immediately.
+
+If taps land in the wrong place, turn on **Settings → Display → Touch debug**: the display shows a red dot where it senses your finger, with the coordinates, and the app writes every tap to its log.
 
 ### Linux notes
 
@@ -68,7 +72,7 @@ On the display:
 ```sh
 cargo build --release          # target/release/rusty-buddy(.exe)
 cargo run -- --probe           # print detected tools, their usage and serial ports
-cargo run -- --settings        # open the settings window only (add --page costs for the cost page)
+cargo run -- --settings        # open the settings window only (add --page display|tools|general for a tab)
 cargo run -- --costs           # print the estimated API cost of the last 30 days
 ```
 
@@ -111,5 +115,6 @@ Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port
 | PC → display | `{"t":"state","now":…,"tz":…,"providers":[{"id","name","plan","color","ok","err","upd","c30","win":[{"l","u","r"}]}],"cost":{"t","w","m","x":[…],"s":[{"n","c","v":[…],"m"}]}}` | usage snapshot; `cost` amounts are in cents, `v` holds the last 14 days |
 | PC → display | `{"t":"ping","now":…,"tz":…}` | heartbeat, every 20 s |
 | PC → display | `{"t":"power","on":false}` | backlight off/on |
-| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de"}` | display settings |
+| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","dbg":false}` | display settings (`dbg`: touch debug overlay, not stored on the display) |
 | display → PC | `{"t":"refresh"}` | the refresh button was tapped |
+| display → PC | `{"t":"touch","x":…,"y":…,"rx":…,"ry":…}` | finger down (only in touch debug mode) |

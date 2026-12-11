@@ -38,6 +38,9 @@ pub struct Hello {
     pub timeout: Option<u32>,
     #[serde(default)]
     pub lang: Option<String>,
+    /// Touch debug overlay; missing on firmware before 0.1.1.
+    #[serde(default)]
+    pub dbg: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +49,7 @@ pub struct DeviceSettings {
     pub rotation: u8,
     pub idle_timeout_secs: u32,
     pub lang: &'static str,
+    pub touch_debug: bool,
 }
 
 pub enum Cmd {
@@ -281,6 +285,9 @@ impl Link {
             if hello.lang.is_some() && hello.lang.as_deref() != Some(s.lang) {
                 cfg["lang"] = json!(s.lang);
             }
+            if hello.dbg.unwrap_or(false) != s.touch_debug {
+                cfg["dbg"] = json!(s.touch_debug);
+            }
             if cfg.as_object().is_some_and(|o| o.len() > 1) {
                 let _ = send_line(conn.port.as_mut(), &cfg);
             }
@@ -303,6 +310,8 @@ impl Link {
                     Ok(v) => {
                         if v["t"] == "refresh" {
                             (self.emit)(Event::RefreshRequested);
+                        } else if v["t"] == "touch" {
+                            log::info!("touch: x {} y {} (raw {} {})", v["x"], v["y"], v["rx"], v["ry"]);
                         }
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
@@ -334,7 +343,9 @@ impl Link {
                     let changed = self.settings.as_ref() != Some(&s);
                     let old = self.settings.replace(s.clone());
                     if changed {
-                        let mut cfg = json!({"t": "cfg", "bri": s.brightness, "timeout": s.idle_timeout_secs});
+                        let mut cfg = json!({
+                            "t": "cfg", "bri": s.brightness, "timeout": s.idle_timeout_secs, "dbg": s.touch_debug
+                        });
                         if old.as_ref().map(|o| o.rotation) != Some(s.rotation) && old.is_some() {
                             cfg["rot"] = json!(s.rotation);
                         }
