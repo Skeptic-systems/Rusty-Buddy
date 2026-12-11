@@ -1,0 +1,135 @@
+# Start by hand: Actions → Release → Run workflow → pick patch, minor or major.
+# The next version comes from the latest v* tag (the first release is 0.0.1).
+# The workflow writes it into app/Cargo.toml, commits and tags it, builds the
+# desktop app (the display firmware is embedded from firmware/dist) and publishes
+# a release whose notes list every commit since the previous release.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      previous: ${{ steps.next.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Next version
+        id: next
+        run: |
+          previous=$(git tag --list 'v*' --sort=-v:refname | head -n1)
+          base=${previous#v}
+          [ -n "$base" ] || base=0.0.0
+          IFS=. read -r major minor patch <<< "$base"
+          case "${{ inputs.bump }}" in
+            major) major=$((major + 1)); minor=0; patch=0 ;;
+            minor) minor=$((minor + 1)); patch=0 ;;
+            patch) patch=$((patch + 1)) ;;
+          esac
+          version="$major.$minor.$patch"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          echo "${previous:-none} -> v$version"
+      - name: Commit and tag the version
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" app/Cargo.toml
+          perl -0pi -e 's/(name = "rusty-buddy"\nversion = ")[^"]+/${1}$ENV{VERSION}/' Cargo.lock
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore (release) v$VERSION"
+          git tag "v$VERSION"
+          git push --atomic origin "HEAD:${GITHUB_REF_NAME}" "v$VERSION"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: windows-latest, asset: rusty-buddy-windows-x86_64.exe, bin: rusty-buddy.exe }
+          - { os: ubuntu-22.04, asset: rusty-buddy-linux-x86_64, bin: rusty-buddy }
+          - { os: ubuntu-22.04-arm, asset: rusty-buddy-linux-aarch64, bin: rusty-buddy }
+          - { os: macos-latest, asset: rusty-buddy-macos-aarch64, bin: rusty-buddy }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.tag }}
+      - name: Firmware image is present
+        shell: bash
+        run: test -s firmware/dist/rusty-buddy-fw.bin || { echo "firmware/dist/rusty-buddy-fw.bin is missing; run 'pio run' in firmware/ and commit it"; exit 1; }
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libudev-dev libxdo-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out
+          cp "target/release/${{ matrix.bin }}" "out/${{ matrix.asset }}"
+          cd out
+          if command -v sha256sum >/dev/null; then sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"; else shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: out/*
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.version.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release notes from the commits since the previous release
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          PREVIOUS: ${{ needs.version.outputs.previous }}
+        run: |
+          range="$TAG"
+          [ -z "$PREVIOUS" ] || range="$PREVIOUS..$TAG"
+          {
+            echo "## Changes"
+            echo
+            git log "$range" --no-merges --invert-grep --grep='^chore (release)' --pretty=format:'### %s%n%n%b'
+          } > notes.md
+          cat notes.md
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Rusty Buddy $TAG" \
+            --notes-file notes.md

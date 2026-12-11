@@ -1,0 +1,49 @@
+[package]
+name = "rusty-buddy"
+version = "0.0.0"
+edition = "2024"
+description = "Tray companion that shows your Claude Code / Codex usage limits on a little ESP32 touch display"
+license = "MIT"
+repository = "https://github.com/Skeptic-systems/Rusty-Buddy"
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+auto-launch = "0.6"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+ctrlc = { version = "3.5", features = ["termination"] }
+directories = "6"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+espflash = { version = "4.7", default-features = false, features = ["serialport"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+log = { version = "0.4", features = ["std"] }
+notify-rust = "4"
+self-replace = "1.5"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serialport = "4.10"
+sha2 = "0.10"
+tao = "0.38"
+toml = "0.9"
+tray-icon = "0.28"
+ureq = { version = "3", features = ["json"] }
+which = "8"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[build-dependencies]
+winresource = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }

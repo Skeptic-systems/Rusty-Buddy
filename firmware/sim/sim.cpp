@@ -1,0 +1,183 @@
+// Headless renderer for the Rusty Buddy UI: draws screens into memory and
+// writes PPM screenshots. Used to check layouts without the hardware.
+//   sim <out_prefix> <landscape:0|1> <lang:en|de>
+#include <lvgl.h>
+
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+#include "../src/state.h"
+#include "../src/ui.h"
+
+AppState g_state;
+static uint32_t g_ms = 0;
+uint32_t millis() { return g_ms; }
+
+static int W, H;
+static uint16_t* fb;
+static int touch_x = -1, touch_y = -1;
+
+static void flush_cb(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
+  const uint16_t* p = (const uint16_t*)px;
+  for (int y = a->y1; y <= a->y2; y++)
+    for (int x = a->x1; x <= a->x2; x++) fb[y * W + x] = *p++;
+  lv_display_flush_ready(d);
+}
+
+static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
+  if (touch_x >= 0) {
+    data->point.x = touch_x;
+    data->point.y = touch_y;
+    data->state = LV_INDEV_STATE_PRESSED;
+  } else {
+    data->state = LV_INDEV_STATE_RELEASED;
+  }
+}
+
+static void run(int ms) {
+  for (int t = 0; t < ms; t += 5) {
+    g_ms += 5;
+    lv_timer_handler();
+  }
+}
+
+static void shot(const char* path) {
+  run(400);
+  lv_refr_now(nullptr);
+  FILE* f = fopen(path, "wb");
+  fprintf(f, "P6 %d %d 255\n", W, H);
+  for (int i = 0; i < W * H; i++) {
+    uint16_t c = fb[i];
+    unsigned char rgb[3] = {(unsigned char)(((c >> 11) & 0x1f) << 3), (unsigned char)(((c >> 5) & 0x3f) << 2),
+                            (unsigned char)((c & 0x1f) << 3)};
+    fwrite(rgb, 1, 3, f);
+  }
+  fclose(f);
+}
+
+static void tap(int x, int y) {
+  touch_x = x;
+  touch_y = y;
+  run(120);
+  touch_x = -1;
+  run(400);
+}
+
+static void provider(Provider& p, const char* id, const char* name, const char* plan, uint32_t color, int u0,
+                     int u1, int64_t now, bool ok = true, const char* err = "") {
+  strcpy(p.id, id);
+  strcpy(p.name, name);
+  strcpy(p.plan, plan);
+  strcpy(p.account, "Jonas");
+  strcpy(p.error, err);
+  p.color = color;
+  p.ok = ok;
+  p.updated = now - 90;
+  p.cost30 = 22690;
+  p.window_count = 3;
+  bool de = g_state.lang == Lang::De;
+  strcpy(p.windows[0].label, de ? "5 Std" : "5h");
+  p.windows[0].used = u0;
+  p.windows[0].reset = now + 2 * 3600 + 13 * 60;
+  strcpy(p.windows[1].label, de ? "Woche" : "Week");
+  p.windows[1].used = u1;
+  p.windows[1].reset = now + 3 * 86400 + 4 * 3600;
+  strcpy(p.windows[2].label, de ? "Opus Woche" : "Opus Week");
+  p.windows[2].used = 9;
+  p.windows[2].reset = now + 3 * 86400 + 4 * 3600;
+}
+
+int main(int argc, char** argv) {
+  const char* out = argc > 1 ? argv[1] : "shot";
+  bool landscape = argc > 2 ? atoi(argv[2]) != 0 : true;
+  g_state.lang = (argc > 3 && !strcmp(argv[3], "de")) ? Lang::De : Lang::En;
+  W = landscape ? 320 : 240;
+  H = landscape ? 240 : 320;
+  fb = new uint16_t[W * H];
+
+  lv_init();
+  lv_tick_set_cb(millis);
+  lv_display_t* disp = lv_display_create(W, H);
+  static uint16_t buf[320 * 40];
+  lv_display_set_buffers(disp, buf, nullptr, sizeof buf, LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_flush_cb(disp, flush_cb);
+  lv_indev_t* indev = lv_indev_create();
+  lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_read_cb(indev, touch_cb);
+
+  ui_init(landscape, false);
+  char path[256];
+  run(600);
+  snprintf(path, sizeof path, "%s-0a-search.ppm", out);
+  shot(path);
+  run(6500);  // unpaired: the setup screen slides in
+  snprintf(path, sizeof path, "%s-0b-setup.ppm", out);
+  shot(path);
+  ui_set_link(LinkState::Connected);  // app answers
+  run(300);
+  snprintf(path, sizeof path, "%s-0c-found.ppm", out);
+  shot(path);
+  run(2500);
+
+  int64_t now = 1796940000;
+  g_state.epoch_base = now;
+  g_state.tz_offset = 3600;
+  g_state.clock_valid = true;
+  g_state.provider_count = 2;
+  provider(g_state.providers[0], "claude", "Claude", "Pro", 0xD97757, 47, 16, now);
+  provider(g_state.providers[1], "codex", "Codex", "Plus", 0x20A8B0, 82, 93, now);
+  g_state.have_data = true;
+  g_state.layout_rev = 1;
+  ui_set_link(LinkState::Connected);
+  ui_on_state();
+  // cost history
+  CostData& c = g_state.cost;
+  c.valid = true;
+  c.today = 423;
+  c.week = 6027;
+  c.month = 22812;
+  strcpy(c.x_labels[0], g_state.lang == Lang::De ? "28.11." : "Nov 28");
+  strcpy(c.x_labels[1], g_state.lang == Lang::De ? "05.12." : "Dec 5");
+  strcpy(c.x_labels[2], g_state.lang == Lang::De ? "Heute" : "Today");
+  c.series_count = 2;
+  strcpy(c.series[0].name, "Claude");
+  c.series[0].color = 0xD97757;
+  c.series[0].month = 22690;
+  strcpy(c.series[1].name, "Codex");
+  c.series[1].color = 0x20A8B0;
+  c.series[1].month = 122;
+  const int32_t claude[COST_DAYS] = {640, 1210, 0, 380, 2210, 1730, 950, 0, 120, 1400, 2650, 880, 1310, 423};
+  const int32_t codex[COST_DAYS] = {0, 20, 0, 0, 35, 0, 0, 0, 0, 12, 40, 0, 15, 0};
+  memcpy(c.series[0].days, claude, sizeof claude);
+  memcpy(c.series[1].days, codex, sizeof codex);
+  ui_on_state();
+  snprintf(path, sizeof path, "%s-1-home.ppm", out);
+  shot(path);
+
+  tap(W - 61, H - 13);  // "$" button in the footer
+  snprintf(path, sizeof path, "%s-5-costs.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+  run(400);
+
+  // open Claude's detail page
+  tap(landscape ? 70 : 120, landscape ? 120 : 100);
+  snprintf(path, sizeof path, "%s-2-detail.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+
+  // error state + single provider
+  g_state.provider_count = 1;
+  provider(g_state.providers[0], "claude", "Claude", "Max 20x", 0xD97757, 12, 4, now, false,
+           g_state.lang == Lang::De ? "Login abgelaufen" : "Login expired");
+  g_state.layout_rev = 2;
+  ui_on_state();
+  snprintf(path, sizeof path, "%s-3-single-error.ppm", out);
+  shot(path);
+
+  ui_set_link(LinkState::PcSleeping);
+  snprintf(path, sizeof path, "%s-4-sleeping.ppm", out);
+  shot(path);
+  return 0;
+}
