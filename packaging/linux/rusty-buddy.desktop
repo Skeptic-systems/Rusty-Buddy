@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rusty Buddy
+Comment=Your AI usage limits on a little desk display
+Exec=rusty-buddy
+Icon=rusty-buddy
+Terminal=false
+Categories=Utility;
+Keywords=Claude;Codex;usage;limits;display;

@@ -794,7 +794,10 @@ impl Engine {
             self.next_update_check = Instant::now();
             return;
         };
-        if !rel.installable() || crate::install::is_portable(&std::env::current_exe().unwrap_or_default()) {
+        if !rel.installable()
+            || crate::install::updates_externally()
+            || crate::install::is_portable(&std::env::current_exe().unwrap_or_default())
+        {
             // Dev builds and platforms without a binary go to the release page.
             let _ = open_url(&rel.url);
             return;

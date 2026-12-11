@@ -1,0 +1,41 @@
+# Flatpak of the prebuilt Linux binary. The release workflow copies the binary to
+# packaging/flatpak/rusty-buddy and clones flathub/shared-modules next to this file.
+id: io.github.skeptic_systems.RustyBuddy
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+command: rusty-buddy
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all                         # the display's USB serial port
+  - --filesystem=~/.claude               # Claude Code login and session logs
+  - --filesystem=~/.config/claude
+  - --filesystem=~/.codex                # Codex login and session logs
+  - --filesystem=xdg-config/autostart:create
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --own-name=org.kde.StatusNotifierItem-*
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.Flatpak  # pkexec on the host for the udev rule
+  - --system-talk-name=org.freedesktop.login1
+modules:
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+  - name: rusty-buddy
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 rusty-buddy ${FLATPAK_DEST}/bin/rusty-buddy
+      - install -Dm644 rusty-buddy.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/${FLATPAK_ID}.png
+      - install -Dm644 rusty-buddy.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - desktop-file-edit --set-icon=${FLATPAK_ID} ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 ${FLATPAK_ID}.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+    sources:
+      - type: file
+        path: rusty-buddy
+      - type: file
+        path: ../linux/rusty-buddy.png
+      - type: file
+        path: ../linux/rusty-buddy.desktop
+      - type: file
+        path: ../linux/io.github.skeptic_systems.RustyBuddy.metainfo.xml

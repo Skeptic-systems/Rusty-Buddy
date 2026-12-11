@@ -31,18 +31,18 @@ A little desk display that shows how much of your AI coding limits you have used
   - you switch it off in the tray menu.
 
   The display also has its own safeguard: if it hears nothing from the app for 2 minutes, it turns its backlight off. That covers a PC that is off while its USB port still has power, and a crashed app. When the PC comes back, the display turns on again. While the display is dark, a tap shows it for 20 seconds.
-- **Install, autostart, update.** Run the binary once from anywhere. It copies itself to a per-user location, adds a launcher and turns on autostart:
-  - Windows: `%LOCALAPPDATA%\Programs\Rusty Buddy`, a Start menu entry and an "Apps & features" entry.
-  - Linux: `~/.local/bin` and a `.desktop` file.
+- **Install, autostart, update.** Every release has these downloads:
+  - Windows: the `.msi` installer, or the portable `.exe`. Run the `.exe` once from anywhere and it installs itself to `%LOCALAPPDATA%\Programs\Rusty Buddy` with a Start menu entry and an "Apps & features" entry.
+  - Linux: a `.flatpak`, a `.deb` (Debian, Ubuntu, Mint), an `.rpm` (Fedora, openSUSE), or the plain binary, which installs itself to `~/.local/bin` with a `.desktop` file. The `.deb` and `.rpm` also install the USB permission rule for the display.
 
-  Every 6 hours the app checks GitHub Releases. When a new version is out it shows *Update available* in a notification, in the tray menu and in the settings window, and installs it with one click. The download is checked against its SHA-256 before it is used.
+  Autostart is turned on in every case. Every 6 hours the app checks GitHub Releases. When a new version is out it shows *Update available* in a notification, in the tray menu and in the settings window. The `.exe`, `.msi` and plain binary install it with one click, after checking its SHA-256. Flatpak, `.deb` and `.rpm` installs open the release page instead, so you update them with your package manager.
 - **Firmware.** The display firmware is built into the app. When you plug in an ESP32-S3 that does not run Rusty Buddy yet, the settings window opens by itself on first setup and offers **Set up display**: one click, through the chip's own USB. You don't need the Arduino IDE, PlatformIO or the BOOT button. Newer firmware that comes with an app update is installed automatically.
 - **Drivers.** None needed. The ESP32-S3 talks through its built-in USB serial port (USB CDC), which Windows 10/11 (`usbser.sys`) and Linux (`cdc_acm`) support out of the box. On Linux the only extra step is permission to open the port; the app handles that (see below).
 - **Language.** Everything is English by default. The settings window has German as an option; the display follows the app.
 
 ## Using it
 
-1. Download the binary for your system from the [releases](../../releases) and run it.
+1. Download the package for your system from the [latest release](../../releases/latest) and install it (or run the plain binary).
 2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
 3. Close the window. The app keeps running in the tray. Click the tray icon (Windows) or open the tray menu to see your usage, your costs, or the settings.
 
@@ -57,7 +57,7 @@ On the display:
 
 ### Linux notes
 
-- **Runtime libraries:** `libgtk-3-0`, `libayatana-appindicator3-1`, `libxdo3` and `libudev1`. Most desktop distributions already have them.
+- **Runtime libraries** (only for the plain binary; the packages pull them in): `libgtk-3-0`, `libayatana-appindicator3-1` and `libudev1`. Most desktop distributions already have them.
 - **GNOME:** the tray icon needs the *AppIndicator and KStatusNotifierItem Support* extension.
 - **USB access:** if Linux blocks access to the serial port, the settings window opens by itself and shows **Allow access**. It installs a udev rule through polkit (one password prompt). The rule also tells ModemManager to leave the board alone. The alternative is to add yourself to the `dialout` group (`uucp` on Arch).
 
@@ -84,10 +84,9 @@ cd firmware && pio run         # writes firmware/dist/rusty-buddy-fw.bin (merged
 The app embeds `firmware/dist/rusty-buddy-fw.bin` when you build it. That image is committed to the repository, because GitHub only builds the desktop app: after changing the firmware, run `pio run` and commit the new image. You can flash from the command line with `rusty-buddy --flash COM5` (or `/dev/ttyACM0`), or during development with `pio run -t upload`.
 
 **Releases:** on GitHub, open *Actions → Release → Run workflow* and pick **patch**, **minor** or **major**. The workflow:
-- computes the next version from the latest `v*` tag (the first release is `0.0.1`),
-- writes it into `app/Cargo.toml`, commits and tags it,
-- builds the app for Windows, Linux (x86_64 and aarch64) and macOS, with the committed firmware embedded,
-- publishes a GitHub release with binaries, `.sha256` files and the commits since the previous release as notes.
+- computes the next version from the latest `v*` tag (the first release is `0.0.1`) and commits it to `app/Cargo.toml`,
+- builds the app with the committed firmware embedded: Windows `.exe` and `.msi` ([WiX](packaging/windows)), Linux binary, `.deb` and `.rpm` for x86_64 and aarch64, and a `.flatpak` for x86_64 ([manifest](packaging/flatpak)),
+- creates the tag and the release together, marked as latest, with `.sha256` files for every download and the commits since the previous release as notes.
 
 With the GitHub CLI: `gh workflow run release.yml -f bump=patch`.
 

@@ -28,6 +28,7 @@ fn usage() -> &'static str {
      rusty-buddy --flash PORT   write the display firmware to PORT\n\
      rusty-buddy --probe    print detected tools, their usage and serial ports\n\
      rusty-buddy --costs    print the estimated API cost of the last 30 days\n\
+     rusty-buddy --quit     stop the running tray app\n\
      rusty-buddy --uninstall    remove autostart, shortcuts and the installed copy\n\
      rusty-buddy --portable     run from where it is, do not install"
 }
@@ -75,6 +76,18 @@ fn main() {
     }
     if has("--costs") {
         print_costs();
+        return;
+    }
+    if has("--quit") {
+        // Used by the .msi before it replaces or removes the binary.
+        let _ = ipc::send(&ipc::Request::Quit);
+        for _ in 0..20 {
+            if let Some(lock) = single_instance(false) {
+                drop(lock);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
         return;
     }
     if has("--uninstall") {

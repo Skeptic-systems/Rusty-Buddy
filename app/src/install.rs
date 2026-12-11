@@ -21,6 +21,37 @@ pub fn is_portable(exe: &Path) -> bool {
         || std::env::args().any(|a| a == "--portable")
 }
 
+/// Running from a Flatpak bundle.
+pub fn is_flatpak() -> bool {
+    std::env::var_os("FLATPAK_ID").is_some()
+}
+
+/// Installed by the system package manager (.deb / .rpm put us into /usr/bin).
+pub fn is_system_package(exe: &Path) -> bool {
+    cfg!(target_os = "linux") && (exe.starts_with("/usr/") || exe.starts_with("/opt/"))
+}
+
+/// Installed with the .msi (it owns the Start menu entry and the uninstaller).
+pub fn is_msi() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Rusty Buddy")
+            .and_then(|k| k.get_value::<String, _>("installed_by"))
+            .is_ok_and(|v| v == "msi")
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Updates arrive through the package manager (Flatpak, deb, rpm), not through us.
+pub fn updates_externally() -> bool {
+    is_flatpak() || std::env::current_exe().is_ok_and(|e| is_system_package(&e))
+}
+
 pub fn install_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -51,7 +82,8 @@ pub fn launch_path() -> PathBuf {
 /// should relaunch from there and exit.
 pub fn ensure_installed() -> anyhow::Result<Option<PathBuf>> {
     let exe = std::env::current_exe()?;
-    if is_portable(&exe) {
+    if is_portable(&exe) || is_flatpak() || is_system_package(&exe) {
+        // Packages bring their own launcher; nothing to copy.
         return Ok(None);
     }
     #[cfg(target_os = "linux")]
@@ -65,7 +97,9 @@ pub fn ensure_installed() -> anyhow::Result<Option<PathBuf>> {
         _ => false,
     };
     if same {
-        write_launcher(&target)?;
+        if !is_msi() {
+            write_launcher(&target)?;
+        }
         return Ok(None);
     }
     std::fs::create_dir_all(target.parent().context("install dir")?)?;
@@ -177,10 +211,33 @@ fn autolaunch() -> anyhow::Result<auto_launch::AutoLaunch> {
         .build()?)
 }
 
+/// Flatpak: the autostart entry must start the app through `flatpak run`, and it
+/// lives in the host's ~/.config/autostart (exposed to the sandbox), not in the
+/// sandbox's own config dir.
+fn set_flatpak_autostart(enabled: bool) -> anyhow::Result<()> {
+    let id = std::env::var("FLATPAK_ID").unwrap_or_default();
+    let file = crate::paths::home().join(".config/autostart").join(format!("{id}.desktop"));
+    if enabled {
+        std::fs::create_dir_all(file.parent().context("autostart dir")?)?;
+        std::fs::write(
+            &file,
+            format!(
+                "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec=flatpak run {id} --autostart\nIcon={id}\nX-Flatpak={id}\nTerminal=false\n"
+            ),
+        )?;
+    } else if file.exists() {
+        std::fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
 pub fn set_autostart(enabled: bool) -> anyhow::Result<()> {
     if is_dev_build(&std::env::current_exe()?) {
         // Never register a cargo build output for autostart.
         return Ok(());
+    }
+    if is_flatpak() {
+        return set_flatpak_autostart(enabled);
     }
     let al = autolaunch()?;
     if enabled {
@@ -228,7 +285,15 @@ pub fn install_udev_rule() -> anyhow::Result<()> {
     let script = format!(
         "printf '%s\\n' '{rule}' > /etc/udev/rules.d/70-rusty-buddy.rules && udevadm control --reload-rules && udevadm trigger --subsystem-match=tty"
     );
-    let status = std::process::Command::new("pkexec")
+    // Inside a Flatpak, pkexec has to run on the host.
+    let mut cmd = if is_flatpak() {
+        let mut c = std::process::Command::new("flatpak-spawn");
+        c.args(["--host", "pkexec"]);
+        c
+    } else {
+        std::process::Command::new("pkexec")
+    };
+    let status = cmd
         .args(["sh", "-c", &script])
         .status()
         .context("pkexec is not available; add yourself to the dialout group instead")?;

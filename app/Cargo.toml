@@ -44,6 +44,41 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
+# Linux packages, built by the release workflow:
+#   cargo deb -p rusty-buddy --no-build
+#   cargo generate-rpm -p app
+[package.metadata.deb]
+maintainer = "Skeptic-systems <noreply@github.com>"
+section = "utils"
+priority = "optional"
+depends = "$auto, libayatana-appindicator3-1"
+maintainer-scripts = "../packaging/linux/"
+extended-description = "Shows how much of your Claude Code and Codex usage limits is left, in the tray and on a little ESP32-S3 touch display."
+assets = [
+    ["target/release/rusty-buddy", "usr/bin/", "755"],
+    ["../packaging/linux/rusty-buddy.desktop", "usr/share/applications/", "644"],
+    ["../packaging/linux/rusty-buddy.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["../packaging/linux/70-rusty-buddy.rules", "usr/lib/udev/rules.d/", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Your AI usage limits in the tray and on a desk display"
+auto-req = "no"
+post_install_script = "udevadm control --reload-rules >/dev/null 2>&1 || :; udevadm trigger --subsystem-match=tty >/dev/null 2>&1 || :"
+post_uninstall_script = "udevadm control --reload-rules >/dev/null 2>&1 || :"
+assets = [
+    { source = "target/release/rusty-buddy", dest = "/usr/bin/rusty-buddy", mode = "755" },
+    { source = "../packaging/linux/rusty-buddy.desktop", dest = "/usr/share/applications/rusty-buddy.desktop", mode = "644" },
+    { source = "../packaging/linux/rusty-buddy.png", dest = "/usr/share/icons/hicolor/256x256/apps/rusty-buddy.png", mode = "644" },
+    { source = "../packaging/linux/70-rusty-buddy.rules", dest = "/usr/lib/udev/rules.d/70-rusty-buddy.rules", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk3 = "*"
+libayatana-appindicator-gtk3 = "*"
+systemd-libs = "*"
+dbus-libs = "*"
+
 [build-dependencies]
 winresource = "0.1"
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }

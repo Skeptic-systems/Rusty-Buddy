@@ -1,8 +1,15 @@
 # Start by hand: Actions → Release → Run workflow → pick patch, minor or major.
 # The next version comes from the latest v* tag (the first release is 0.0.1).
-# The workflow writes it into app/Cargo.toml, commits and tags it, builds the
-# desktop app (the display firmware is embedded from firmware/dist) and publishes
-# a release whose notes list every commit since the previous release.
+#
+#   version  writes the version into app/Cargo.toml and pushes that commit (no tag yet)
+#   build    builds the desktop app (firmware image from firmware/dist is embedded)
+#            Windows: .exe + .msi   Linux: binary, .deb, .rpm (x86_64 and aarch64)
+#   flatpak  wraps the Linux x86_64 binary in a .flatpak bundle
+#   publish  creates the tag and the release in one step, marked as latest, with the
+#            commits since the previous release as notes
+#
+# The plain binaries (rusty-buddy-<os>-<arch>[.exe] + .sha256) are what the app's
+# self-updater downloads, so their names must stay as they are.
 name: Release
 
 on:
@@ -28,6 +35,7 @@ jobs:
       version: ${{ steps.next.outputs.version }}
       tag: ${{ steps.next.outputs.tag }}
       previous: ${{ steps.next.outputs.previous }}
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,21 +53,27 @@ jobs:
             patch) patch=$((patch + 1)) ;;
           esac
           version="$major.$minor.$patch"
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "::error::v$version already exists"; exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
           echo "previous=$previous" >> "$GITHUB_OUTPUT"
           echo "${previous:-none} -> v$version"
-      - name: Commit and tag the version
+      - name: Commit the version
+        id: commit
         env:
           VERSION: ${{ steps.next.outputs.version }}
         run: |
           sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" app/Cargo.toml
           perl -0pi -e 's/(name = "rusty-buddy"\nversion = ")[^"]+/${1}$ENV{VERSION}/' Cargo.lock
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore (release) v$VERSION"
-          git tag "v$VERSION"
-          git push --atomic origin "HEAD:${GITHUB_REF_NAME}" "v$VERSION"
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "chore (release) v$VERSION"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: version
@@ -67,15 +81,16 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - { os: windows-latest, asset: rusty-buddy-windows-x86_64.exe, bin: rusty-buddy.exe }
-          - { os: ubuntu-22.04, asset: rusty-buddy-linux-x86_64, bin: rusty-buddy }
-          - { os: ubuntu-22.04-arm, asset: rusty-buddy-linux-aarch64, bin: rusty-buddy }
-          - { os: macos-latest, asset: rusty-buddy-macos-aarch64, bin: rusty-buddy }
+          - { os: windows-latest, name: windows-x86_64, bin: rusty-buddy.exe, ext: .exe }
+          - { os: ubuntu-22.04, name: linux-x86_64, bin: rusty-buddy, ext: '' }
+          - { os: ubuntu-22.04-arm, name: linux-aarch64, bin: rusty-buddy, ext: '' }
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.sha }}
       - name: Firmware image is present
         shell: bash
         run: test -s firmware/dist/rusty-buddy-fw.bin || { echo "firmware/dist/rusty-buddy-fw.bin is missing; run 'pio run' in firmware/ and commit it"; exit 1; }
@@ -87,49 +102,120 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked
-      - name: Package
+      - name: Binary
         shell: bash
         run: |
           mkdir -p out
-          cp "target/release/${{ matrix.bin }}" "out/${{ matrix.asset }}"
+          cp "target/release/${{ matrix.bin }}" "out/rusty-buddy-${{ matrix.name }}${{ matrix.ext }}"
+      - name: MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: packaging/windows
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" build rusty-buddy.wxs -arch x64 -d Version=$env:VERSION `
+            -d Exe="$env:GITHUB_WORKSPACE\target\release\rusty-buddy.exe" `
+            -o "$env:GITHUB_WORKSPACE\out\rusty-buddy-$env:VERSION-windows-x86_64.msi"
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - name: deb and rpm
+        if: runner.os == 'Linux'
+        run: |
+          cargo deb -p rusty-buddy --no-build --no-strip -o "out/"
+          cargo generate-rpm -p app -o "out/"
+          ls out
+      - name: Checksums
+        shell: bash
+        run: |
           cd out
-          if command -v sha256sum >/dev/null; then sha256sum "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"; else shasum -a 256 "${{ matrix.asset }}" > "${{ matrix.asset }}.sha256"; fi
+          for f in *; do
+            if command -v sha256sum >/dev/null; then sha256sum "$f" > "$f.sha256"; else shasum -a 256 "$f" > "$f.sha256"; fi
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
+          name: ${{ matrix.name }}
+          path: out/*
+
+  flatpak:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-48
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64
+          path: linux-x86_64
+      - name: Prepare sources
+        run: |
+          install -m755 linux-x86_64/rusty-buddy-linux-x86_64 packaging/flatpak/rusty-buddy
+          git clone --depth 1 https://github.com/flathub/shared-modules.git packaging/flatpak/shared-modules
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@933e9e8ca36e85046ebca8e211f0785c6becac40
+        with:
+          manifest-path: packaging/flatpak/io.github.skeptic_systems.RustyBuddy.yml
+          bundle: rusty-buddy-${{ needs.version.outputs.version }}-linux-x86_64.flatpak
+          upload-artifact: false
+          cache: false
+      - name: Checksum
+        run: |
+          mkdir -p out
+          mv rusty-buddy-*.flatpak out/
+          cd out && for f in *; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
           path: out/*
 
   publish:
-    needs: [version, build]
+    needs: [version, build, flatpak]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ needs.version.outputs.tag }}
+          ref: ${{ needs.version.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: Release notes from the commits since the previous release
         env:
-          TAG: ${{ needs.version.outputs.tag }}
           PREVIOUS: ${{ needs.version.outputs.previous }}
         run: |
-          range="$TAG"
-          [ -z "$PREVIOUS" ] || range="$PREVIOUS..$TAG"
+          range=HEAD
+          [ -z "$PREVIOUS" ] || range="$PREVIOUS..HEAD"
           {
             echo "## Changes"
             echo
-            git log "$range" --no-merges --invert-grep --grep='^chore (release)' --pretty=format:'### %s%n%n%b'
+            for c in $(git log "$range" --no-merges --format=%H); do
+              msg=$(git show -s --format=%B "$c")
+              case "$msg" in "chore (release)"*) continue ;; esac
+              printf '### %s\n' "$(printf '%s\n' "$msg" | head -n1)"
+              printf '%s\n' "$msg" | tail -n +2 | sed '/^Co-authored-by:/Id'
+              echo
+            done
+            echo "## Downloads"
+            echo
+            echo "- **Windows:** \`.msi\` installer, or the portable \`rusty-buddy-windows-x86_64.exe\`"
+            echo "- **Linux:** \`.flatpak\`, \`.deb\` (Debian, Ubuntu), \`.rpm\` (Fedora, openSUSE), or the plain binary"
           } > notes.md
           cat notes.md
-      - name: Create release
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
         run: |
+          ls -l dist
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
+            --target "$SHA" \
             --title "Rusty Buddy $TAG" \
-            --notes-file notes.md
+            --notes-file notes.md \
+            --latest
