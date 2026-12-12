@@ -81,7 +81,6 @@ enum Str {
   S_NOW,
   S_APPS,
   S_APP_TRACKER,
-  S_LEFT,
   S_COUNT
 };
 
@@ -127,7 +126,6 @@ static const char* const STR_EN[S_COUNT] = {
     "now",
     "Apps",
     "Usage",
-    "left",
 };
 
 static const char* const STR_DE[S_COUNT] = {
@@ -172,7 +170,6 @@ static const char* const STR_DE[S_COUNT] = {
     "jetzt",
     "Apps",
     "Nutzung",
-    "übrig",
 };
 
 static const char* tr(Str s) {
@@ -329,12 +326,11 @@ static void gauge_draw_cb(lv_event_t* e) {
   const int used = (int)(intptr_t)lv_obj_get_user_data(obj);  // < 0: unknown
   const int shown = shown_value(used);
 
-  // zone track; when it shows what is left, red sits at the empty end
-  const bool left = g_state.show_left;
-  const int zones[4] = {0, left ? 100 - LEVEL_HIGH : LEVEL_WARN, left ? 100 - LEVEL_WARN : LEVEL_HIGH, 100};
+  // zone track
+  const int zones[4] = {0, LEVEL_WARN, LEVEL_HIGH, 100};
   for (int z = 0; z < 3; z++) {
-    const uint32_t zc = left ? level_color(100 - zones[z + 1]) : level_color(zones[z]);
-    draw_arc(layer, c, r, w, gauge_angle(zones[z]), gauge_angle(zones[z + 1]), zc, LV_OPA_30, false);
+    draw_arc(layer, c, r, w, gauge_angle(zones[z]), gauge_angle(zones[z + 1]), level_color(zones[z]), LV_OPA_30,
+             false);
   }
   // notches across the empty track
   for (int t = 10; t < 100; t += 10) {
@@ -1008,8 +1004,6 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
   c.pct = label(gauge, &rb_font_20, pal::TEXT, "--");
   lv_obj_align(c.pct, LV_ALIGN_CENTER, 0, -4);
   c.arc_caption = label(gauge, &rb_font_12, pal::MUTED);
-  lv_obj_set_style_text_align(c.arc_caption, LV_TEXT_ALIGN_CENTER, 0);
-  lv_obj_set_style_text_line_space(c.arc_caption, -2, 0);
   lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 16);
 
   if (!g_landscape) {
@@ -1052,15 +1046,7 @@ static void update_card(Card& c, const Provider& p) {
   if (prim && prim->used >= 0) {
     gauge_set(c.arc, prim->used);
     lv_label_set_text_fmt(c.pct, "%d%%", shown_value(prim->used));
-    // "left" goes on a second line, down in the gauge's open end, so the
-    // caption never runs into the ring.
-    if (g_state.show_left) {
-      lv_label_set_text_fmt(c.arc_caption, "%s\n%s", prim->label, tr(S_LEFT));
-      lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 22);
-    } else {
-      lv_label_set_text(c.arc_caption, prim->label);
-      lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 16);
-    }
+    lv_label_set_text(c.arc_caption, prim->label);
   } else {
     gauge_set(c.arc, -1);
     lv_label_set_text(c.pct, "--");
@@ -1068,11 +1054,7 @@ static void update_card(Card& c, const Provider& p) {
   }
 
   if (sec && sec->used >= 0) {
-    if (g_state.show_left) {
-      lv_label_set_text_fmt(c.sec_label, "%s %s", sec->label, tr(S_LEFT));
-    } else {
-      lv_label_set_text(c.sec_label, sec->label);
-    }
+    lv_label_set_text(c.sec_label, sec->label);
     lv_label_set_text_fmt(c.sec_pct, "%d%%", shown_value(sec->used));
     lv_bar_set_value(c.sec_bar, shown_value(sec->used), LV_ANIM_ON);
     lv_obj_set_style_bg_color(c.sec_bar, C(level_color(sec->used)), LV_PART_INDICATOR);
@@ -1296,10 +1278,8 @@ static void build_detail(int index) {
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(row, 4, 0);
     label(row, &rb_font_14, pal::TEXT, w.label);
-    if (w.used >= 0 && g_state.show_left) {
-      snprintf(buf, sizeof buf, "%d%% %s", shown_value(w.used), tr(S_LEFT));
-    } else if (w.used >= 0) {
-      snprintf(buf, sizeof buf, "%d%%", w.used);
+    if (w.used >= 0) {
+      snprintf(buf, sizeof buf, "%d%%", shown_value(w.used));
     } else {
       snprintf(buf, sizeof buf, "--");
     }
