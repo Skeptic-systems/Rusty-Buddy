@@ -1,6 +1,6 @@
 #pragma once
 // Bump together with the desktop app when the serial protocol changes.
-#define FW_VERSION "0.1.5"
+#define FW_VERSION "0.1.14"
 #define FW_PROTOCOL 1
 // Where people get the desktop app (shown as text and QR code on the setup screen).
 #define RB_APP_URL "https://github.com/Skeptic-systems/Rusty-Buddy"

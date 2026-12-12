@@ -1,120 +1,44 @@
-# Rusty Buddy
+<h1 align="center">Rusty Buddy</h1>
 
-A little desk display that shows how much of your AI coding limits you have used: Claude Code and Codex, with their 5-hour and weekly windows and reset countdowns. A small Rust tray app on your PC reads the numbers and sends them over USB to an ESP32-S3 touch display.
+<p align="center">A small desk display that shows how much of your Claude Code and Codex limits you have left.</p>
 
-- **Hardware:** Freenove ESP32-S3 Display, 2.8" 240×320 IPS with capacitive touch (FNK0104B), connected over USB-C.
-- **Desktop:** Windows and Linux (macOS builds too, but is untested).
+<p align="center">
+  <img src="docs/hero.png" alt="The Rusty Buddy display: fuel prices, the usage dashboard and a station map" width="820">
+</p>
 
-## How it works
+<p align="center">
+  <a href="https://github.com/Skeptic-systems/Rusty-Buddy/releases/latest">Download</a> ·
+  <a href="docs/DETAILS.md">Details</a> ·
+  <a href="docs/DETAILS.md#serial-protocol">Protocol</a>
+</p>
 
-```
-┌────────────── PC ──────────────┐   USB serial (JSON lines)    ┌──── display ────┐
-│ rusty-buddy (tray)             │ ───────────────────────────▶ │ LVGL dashboard  │
-│  ├ Claude: ~/.claude login     │   state / ping / power / cfg │ buddy face      │
-│  ├ Codex:  ~/.codex login      │ ◀─────────────────────────── │ touch: details, │
-│  ├ power: sleep/shutdown/      │   hello / refresh            │ refresh         │
-│  │        monitor off          │                              └─────────────────┘
-│  └ settings window (egui)      │
-└────────────────────────────────┘
-```
+## What it does
 
-- **Detection.** The app looks for an installed Claude Code (`~/.claude/.credentials.json`, `$CLAUDE_CONFIG_DIR`, or `claude` on `PATH`) and Codex (`~/.codex/auth.json`, `$CODEX_HOME`, or `codex` on `PATH`). There is nothing to configure.
-- **Reading usage.** It reuses the logins those tools already have and asks the same usage endpoints the tools use for `/usage` and `/status`. It never sends a model request, so polling costs no tokens.
-  - **Claude:** `api.anthropic.com/api/oauth/usage`. Claude Code renews its login only while it runs. If the token has expired, Rusty Buddy renews it the same way Claude Code does and writes it back to the same file. It re-reads the file first, so a renewal that Claude Code did in the meantime always wins.
-  - **Codex:** `chatgpt.com/backend-api/wham/usage`. If that token has expired, the app asks the installed Codex CLI through `codex app-server`, which renews the login itself.
-  - **Errors:** after a rate limit (HTTP 429) the app waits as long as the server asks (`Retry-After`), otherwise it backs off; after a network error it retries sooner. The display keeps showing the last good numbers, with a red dot. Other tools that poll the same endpoint (for example codex-minibar) share Claude's rate limit, so running both makes 429s more likely.
-- **Costs.** Claude Code and Codex log every request with its token counts (`~/.claude/projects/**/*.jsonl`, `~/.codex/sessions/**/*.jsonl`). The app adds them up per day and model and prices them with [LiteLLM's public price list](https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json), fetched once a day, with a built-in table as fallback. The result is what the same usage would cost through the API; with a subscription you pay a flat fee. Only the bytes appended since the last scan are read, so a rescan takes milliseconds. Nothing leaves the PC except the request for the public price list.
-- **Display power.** The display turns off when:
-  - the PC goes to sleep or shuts down (Windows: `WM_POWERBROADCAST` and `WM_ENDSESSION`; Linux: logind `PrepareForSleep` and `PrepareForShutdown` with a delay inhibitor);
-  - the monitors turn off (optional, off by default, Windows);
-  - quiet hours start (optional);
-  - you switch it off in the tray menu.
+- **Usage at a glance.** It shows the 5-hour and weekly windows for Claude Code and Codex, with reset countdowns. A little robot buddy sweats as you get close to a limit.
+- **Zero tokens.** The app reuses the logins your tools already have and asks the same usage endpoints that `/usage` and `/status` use. Polling never sends a model request.
+- **Costs.** It totals your local session logs and estimates what the same usage would cost through the API, per day and per model.
+- **Fuel prices.** You see the cheapest petrol and diesel near you (Germany), with a 24-hour trend. Tap a station and the display draws a sketch map of where it is. There is no account and no API key.
+- **Live view.** The settings window can mirror the display in real time, and a click on the picture taps the display.
+- **Plays nice.** The display sleeps with your PC, the app updates itself, and the app flashes the firmware for you. No drivers are needed.
 
-  Otherwise it stays on as long as it is plugged into a running PC, even while the app is closed or updating (the status line then says so). The display also watches the USB connection itself: when the PC stops talking on USB (off or asleep while the port still has power), it turns its backlight off, and it turns on again when the PC comes back. While the display is dark, a tap shows it for 20 seconds.
-- **Install, autostart, update.** Every release has these downloads:
-  - Windows: the `.msi` installer, or the portable `.exe`. Run the `.exe` once from anywhere and it installs itself to `%LOCALAPPDATA%\Programs\Rusty Buddy` with a Start menu entry and an "Apps & features" entry.
-  - Linux: a `.flatpak`, a `.deb` (Debian, Ubuntu, Mint), an `.rpm` (Fedora, openSUSE), or the plain binary, which installs itself to `~/.local/bin` with a `.desktop` file. The `.deb` and `.rpm` also install the USB permission rule for the display.
+## Hardware
 
-  Autostart is turned on in every case. Every 6 hours the app checks GitHub Releases. When a new version is out it shows *Update available* in a notification, in the tray menu and in the settings window. The `.exe`, `.msi` and plain binary install it with one click, after checking its SHA-256. Flatpak, `.deb` and `.rpm` installs open the release page instead, so you update them with your package manager.
-- **Firmware.** The display firmware is built into the app. When you plug in an ESP32-S3 that does not run Rusty Buddy yet, the settings window opens by itself on first setup and offers **Set up display**: one click, through the chip's own USB. You don't need the Arduino IDE, PlatformIO or the BOOT button. Newer firmware that comes with an app update is installed automatically.
-- **Drivers.** None needed. The ESP32-S3 talks through its built-in USB serial port (USB CDC), which Windows 10/11 (`usbser.sys`) and Linux (`cdc_acm`) support out of the box. On Linux the only extra step is permission to open the port; the app handles that (see below).
-- **Language.** Everything is English by default. The settings window has German as an option; the display follows the app.
-- **Look.** The settings window follows the system's light or dark mode and starts dark when the system does not say. **General → Appearance** fixes it to light or dark.
+- Freenove ESP32-S3 Display (FNK0104B), 2.8" 240×320 IPS with capacitive touch
+- A USB-C cable to your PC (Windows, Linux or macOS)
 
-## Using it
+## Setup
 
-1. Download the package for your system from the [latest release](../../releases/latest) and install it (or run the plain binary).
-2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
-3. Close the window. The app keeps running in the tray. The tray menu shows your usage and costs at a glance; the display shows them in full.
+1. Download the app for your system from the [latest release](https://github.com/Skeptic-systems/Rusty-Buddy/releases/latest) and start it.
+2. Plug in the display. The settings window opens and offers **Set up display**. One click flashes the firmware over USB, with no IDE and no BOOT button.
+3. Close the window. Rusty Buddy keeps running in the tray, finds Claude Code and Codex on its own, and starts with your system.
 
-The settings window holds settings only: **Display** (connection, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
-
-On the display:
-- **Looking for the app:** until the app answers, the buddy looks left and right for it. A brand-new display that finds no app after a few seconds shows where to get it, as a link and a QR code. **OK, done!** goes back to searching. When the app answers, the buddy cheers *Found you!* and the dashboard appears.
-- **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. Both turn green, yellow (from 60 %) or red (from 85 %) as the limit fills. The buddy's face shows how close you are to your limits.
-- **Apps:** swipe up from the bottom edge to see all apps on the display. The usage tracker is the first one, and the display always starts in it. Swipe down or tap it to go back.
-- **Detail view:** tap a card to see every limit window, including per-model weekly limits and the tool's API value over 30 days.
-- **Costs:** the **$** button at the bottom shows today, 7 and 30 days and a bar per day for the last two weeks.
-- **Refresh:** the ⟳ button at the bottom right reads the usage again immediately.
-
-If taps land in the wrong place, turn on **Settings → Display → Touch debug**: the display shows a red dot where it senses your finger, with the coordinates, and the app writes every tap to its log.
-
-### Linux notes
-
-- **Runtime libraries** (only for the plain binary; the packages pull them in): `libgtk-3-0`, `libayatana-appindicator3-1` and `libudev1`. Most desktop distributions already have them.
-- **GNOME:** the tray icon needs the *AppIndicator and KStatusNotifierItem Support* extension.
-- **USB access:** if Linux blocks access to the serial port, the settings window opens by itself and shows **Allow access**. It installs a udev rule through polkit (one password prompt). The rule also tells ModemManager to leave the board alone. The alternative is to add yourself to the `dialout` group (`uucp` on Arch).
+For fuel prices, open **Settings → Fuel** and type your address.
 
 ## Building
 
-**App:**
-
 ```sh
-cargo build --release          # target/release/rusty-buddy(.exe)
-cargo run -- --probe           # print detected tools, their usage and serial ports
-cargo run -- --settings        # open the settings window only (add --page display|tools|general for a tab)
-cargo run -- --costs           # print the estimated API cost of the last 30 days
+cargo build --release              # the desktop app, with the firmware embedded
+cd firmware && pio run             # the display firmware (PlatformIO)
 ```
 
-Linux build dependencies: `libgtk-3-dev libayatana-appindicator3-dev libudev-dev libxdo-dev`.
-
-**Firmware** (PlatformIO; Arduino core with LovyanGFX, LVGL 9 and ArduinoJson):
-
-```sh
-pip install platformio
-cd firmware && pio run         # writes firmware/dist/rusty-buddy-fw.bin (merged image, offset 0x0)
-```
-
-The app embeds `firmware/dist/rusty-buddy-fw.bin` when you build it. That image is committed to the repository, because GitHub only builds the desktop app: after changing the firmware, run `pio run` and commit the new image. You can flash from the command line with `rusty-buddy --flash COM5` (or `/dev/ttyACM0`), or during development with `pio run -t upload`.
-
-**Releases:** on GitHub, open *Actions → Release → Run workflow* and pick **patch**, **minor** or **major**. The workflow:
-- computes the next version from the latest `v*` tag (the first release is `0.0.1`) and commits it to `app/Cargo.toml`,
-- builds the app with the committed firmware embedded: Windows `.exe` and `.msi` ([WiX](packaging/windows)), Linux binary, `.deb` and `.rpm` for x86_64 and aarch64, and a `.flatpak` for x86_64 ([manifest](packaging/flatpak)),
-- creates the tag and the release together, marked as latest, with `.sha256` files for every download and the commits since the previous release as notes.
-
-With the GitHub CLI: `gh workflow run release.yml -f bump=patch`.
-
-While the repository is private, the updater needs `RUSTY_BUDDY_GITHUB_TOKEN` (a token with read access) in its environment. Once the repository is public it needs nothing.
-
-## Files
-
-| What | Windows | Linux |
-|---|---|---|
-| Settings | `%APPDATA%\rusty-buddy\config\config.toml` | `~/.config/rusty-buddy/config.toml` |
-| Logs, status, price list cache | `%LOCALAPPDATA%\rusty-buddy\data\` | `~/.local/share/rusty-buddy/` |
-
-Remove everything with `rusty-buddy --uninstall` (your settings file is kept).
-
-## Serial protocol
-
-Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port (VID `303A`).
-
-| Direction | Message | Meaning |
-|---|---|---|
-| PC → display | `{"t":"hello"}` | handshake; the display answers with `{"t":"hello","fw":"rusty-buddy","ver":…}` |
-| PC → display | `{"t":"state","now":…,"tz":…,"providers":[{"id","name","plan","color","ok","err","upd","c30","win":[{"l","u","r"}]}],"cost":{"t","w","m","x":[…],"s":[{"n","c","v":[…],"m"}]}}` | usage snapshot; `cost` amounts are in cents, `v` holds the last 14 days |
-| PC → display | `{"t":"ping","now":…,"tz":…}` | heartbeat, every 20 s |
-| PC → display | `{"t":"power","on":false}` | backlight off/on |
-| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","dbg":false}` | display settings (`dbg`: touch debug overlay, not stored on the display) |
-| display → PC | `{"t":"refresh"}` | the refresh button was tapped |
-| display → PC | `{"t":"touch","x":…,"y":…,"rx":…,"ry":…}` | finger down (only in touch debug mode) |
+The [details](docs/DETAILS.md) cover how it works, the Linux notes, releases, file locations and the serial protocol.

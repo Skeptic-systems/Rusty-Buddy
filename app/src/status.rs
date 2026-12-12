@@ -22,6 +22,20 @@ pub struct Status {
     pub costs: Option<crate::costs::CostSummary>,
     /// A Rusty Buddy display has been connected at least once.
     pub paired: bool,
+    pub fuel: FuelStatus,
+}
+
+/// The fuel app's data source, for the settings window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FuelStatus {
+    /// A place is set; prices are being read.
+    pub active: bool,
+    pub loading: bool,
+    /// Stations within the radius at the last reading.
+    pub stations: usize,
+    pub error: Option<String>,
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

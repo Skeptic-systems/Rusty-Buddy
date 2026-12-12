@@ -8,10 +8,10 @@
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui::{
@@ -21,7 +21,8 @@ use eframe::egui::{
 
 use crate::{
     buddy::{self, Face, Mood},
-    config::{Config, Language, Theme},
+    config::{Config, Gauges, Language, Petrol, Theme},
+    fuel::{self, Place},
     i18n::tr,
     ipc::{self, Request},
     status::{ProviderStatus, Status},
@@ -111,6 +112,7 @@ fn rgb(hex: u32) -> Color32 {
 enum Tab {
     Display,
     Tools,
+    Fuel,
     General,
 }
 
@@ -118,6 +120,7 @@ pub fn run(page: Option<&str>) -> anyhow::Result<()> {
     let tab = match page {
         Some("general") => Tab::General,
         Some("tools") => Tab::Tools,
+        Some("fuel") => Tab::Fuel,
         _ => Tab::Display,
     };
     let size = 64;
@@ -210,6 +213,16 @@ fn color_title_bar(frame: &eframe::Frame, p: &Pal) {
     let Ok(handle) = frame.window_handle() else { return };
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
     let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    // The buddy appears in the window itself; keep the caption free of a second copy
+    // (the taskbar still shows the icon).
+    {
+        use windows_sys::Win32::UI::Controls::{SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWICON};
+        let opts = WTA_OPTIONS { dwFlags: WTNCA_NODRAWICON, dwMask: WTNCA_NODRAWICON };
+        // SAFETY: valid window handle, pointer and size of a WTA_OPTIONS as documented.
+        unsafe {
+            SetWindowThemeAttribute(hwnd, WTA_NONCLIENT, &opts as *const WTA_OPTIONS as *const _, size_of::<WTA_OPTIONS>() as u32);
+        }
+    }
     let colorref = |c: Color32| c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
     for (attr, c) in [(DWMWA_CAPTION_COLOR, header_fill(p)), (DWMWA_BORDER_COLOR, header_fill(p)), (DWMWA_TEXT_COLOR, p.text)] {
         let value = colorref(c);
@@ -243,6 +256,130 @@ struct SettingsApp {
     starting_daemon: Option<Instant>,
     /// Theme the title bar was last coloured for.
     title_bar_light: Option<bool>,
+    places: PlaceSearch,
+    live: LiveView,
+}
+
+/// The live bridge: what the display shows, mirrored into this window.
+struct LiveView {
+    on: bool,
+    since: Instant,
+    pinged: Option<Instant>,
+    seen: Option<SystemTime>,
+    texture: Option<egui::TextureHandle>,
+    size: (usize, usize),
+}
+
+impl LiveView {
+    fn new() -> Self {
+        Self { on: false, since: Instant::now(), pinged: None, seen: None, texture: None, size: (0, 0) }
+    }
+
+    /// Keeps the bridge open and takes in new pictures. Call every frame while shown.
+    fn pump(&mut self, ctx: &egui::Context) {
+        if !self.on {
+            self.pinged = None;
+            return;
+        }
+        if self.pinged.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+            self.pinged = Some(Instant::now());
+            let _ = ipc::send(&Request::Mirror);
+        }
+        let m = crate::mirror::modified();
+        if m.is_some() && m != self.seen
+            && let Some(pic) = crate::mirror::read()
+        {
+            self.seen = Some(pic.at);
+            self.size = (pic.w, pic.h);
+            let image = egui::ColorImage::from_rgba_unmultiplied([pic.w, pic.h], &pic.rgba);
+            match &mut self.texture {
+                Some(t) => t.set(image, egui::TextureOptions::NEAREST),
+                None => self.texture = Some(ctx.load_texture("live-view", image, egui::TextureOptions::NEAREST)),
+            }
+        }
+    }
+
+    /// A picture written since the bridge was switched on.
+    fn fresh(&self) -> bool {
+        let since = SystemTime::now() - self.since.elapsed() - Duration::from_secs(1);
+        self.texture.is_some() && self.seen.is_some_and(|t| t >= since)
+    }
+}
+
+/// Answer to an address search: the query and its suggestions.
+type PlaceAnswer = (String, Result<Vec<Place>, String>);
+
+/// Address search as you type: asks Photon a moment after the last key press,
+/// shows the suggestions under the field, arrows and Enter pick one.
+struct PlaceSearch {
+    editing: bool,
+    query: String,
+    typed_at: Instant,
+    /// The query the shown results (or the request in flight) belong to.
+    asked: String,
+    in_flight: bool,
+    results: Vec<Place>,
+    error: bool,
+    selected: usize,
+    inbox: Arc<Mutex<Option<PlaceAnswer>>>,
+    http: ureq::Agent,
+}
+
+impl PlaceSearch {
+    fn new() -> Self {
+        Self {
+            editing: false,
+            query: String::new(),
+            typed_at: Instant::now(),
+            asked: String::new(),
+            in_flight: false,
+            results: Vec::new(),
+            error: false,
+            selected: 0,
+            inbox: Arc::new(Mutex::new(None)),
+            http: crate::providers::http_agent(),
+        }
+    }
+
+    /// Starts a search when typing paused, takes in answers. Call every frame.
+    fn pump(&mut self, ctx: &egui::Context, lang: Language) {
+        if let Some((query, result)) = self.inbox.lock().ok().and_then(|mut g| g.take()) {
+            self.in_flight = false;
+            if query == self.query.trim() {
+                match result {
+                    Ok(r) => {
+                        self.results = r;
+                        self.error = false;
+                    }
+                    Err(e) => {
+                        log::warn!("address search: {e}");
+                        self.error = true;
+                    }
+                }
+                self.selected = 0;
+            }
+        }
+        let q = self.query.trim().to_string();
+        if q.chars().count() < 3 {
+            self.results.clear();
+            self.asked.clear();
+            return;
+        }
+        if self.in_flight || q == self.asked || self.typed_at.elapsed() < Duration::from_millis(280) {
+            return;
+        }
+        self.asked = q.clone();
+        self.in_flight = true;
+        let (inbox, http, ctx) = (self.inbox.clone(), self.http.clone(), ctx.clone());
+        let lang = if lang == Language::De { "de" } else { "en" };
+        std::thread::spawn(move || {
+            let r = fuel::search_places(&http, &q, lang).map_err(|e| format!("{e:#}"));
+            if let Ok(mut g) = inbox.lock() {
+                *g = Some((q, r));
+            }
+            ctx.request_repaint();
+        });
+    }
 }
 
 impl SettingsApp {
@@ -260,6 +397,8 @@ impl SettingsApp {
             started: Instant::now(),
             starting_daemon: None,
             title_bar_light: None,
+            places: PlaceSearch::new(),
+            live: LiveView::new(),
         };
         app.poll();
         app
@@ -285,7 +424,7 @@ impl SettingsApp {
             self.starting_daemon = None;
         }
         self.ports = serialport::available_ports()
-            .map(|p| p.into_iter().map(|p| p.port_name).filter(|n| !n.contains("/by-id/")).collect())
+            .map(|p| p.into_iter().map(|p| p.port_name).filter(|n| !n.contains("/by-id/") && !(cfg!(target_os = "macos") && n.starts_with("/dev/tty."))).collect())
             .unwrap_or_default();
     }
 
@@ -394,6 +533,48 @@ fn paint_tool_mark(painter: &egui::Painter, rect: Rect, id: &str, color: Color32
     } else {
         painter.circle_filled(c, s / 3.0, color);
     }
+}
+
+/// The fuel app's logo, as on the display: a pump with a hatched body, a
+/// window and a hose, drawn with a pen rather than built from boxes.
+fn paint_pump(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - vec2(s / 2.0, s / 2.0);
+    let at = |x: f32, y: f32| o + vec2(x * s, y * s);
+    let w = (s / 16.0).max(1.5);
+    let body = Rect::from_min_max(at(0.18, 0.16), at(0.62, 0.86));
+    sketch_fill(painter, body, color, (s / 10.0) as u8, Lead::Top, 1.0);
+    // window
+    let win = Rect::from_min_max(at(0.27, 0.27), at(0.53, 0.46));
+    painter.rect(win, CornerRadius::same((s / 24.0) as u8), pal().card, Stroke::new(w * 0.8, color), StrokeKind::Inside);
+    // base
+    painter.line_segment([at(0.10, 0.88), at(0.72, 0.88)], Stroke::new(w * 1.2, color));
+    // hose: out of the top right, down the side, up into the nozzle
+    let hose = vec![at(0.62, 0.30), at(0.74, 0.30), at(0.80, 0.38), at(0.80, 0.66), at(0.86, 0.72), at(0.90, 0.66), at(0.90, 0.30)];
+    painter.add(egui::Shape::line(hose, Stroke::new(w, color)));
+    painter.line_segment([at(0.84, 0.30), at(0.94, 0.20)], Stroke::new(w * 1.3, color));
+}
+
+/// Map pin with a hatched head, for the chosen place.
+fn paint_pin(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let s = rect.height();
+    let c = pos2(rect.center().x, rect.top() + s * 0.38);
+    let r = s * 0.3;
+    let tip = pos2(c.x, rect.bottom() - s * 0.06);
+    let w = (s / 14.0).max(1.4);
+    // sides from the circle's tangents to the tip
+    let d = tip.y - c.y;
+    let a = (r / d).asin();
+    let left = pos2(c.x - r * a.cos(), c.y + r * a.sin());
+    let right = pos2(c.x + r * a.cos(), c.y + r * a.sin());
+    painter.add(egui::Shape::convex_polygon(vec![left, tip, right], color.gamma_multiply(0.25), Stroke::NONE));
+    painter.circle_filled(c, r, color.gamma_multiply(0.25));
+    hatch(&painter.with_clip_rect(Rect::from_center_size(c, vec2(r * 1.6, r * 1.6))), Rect::from_center_size(c, vec2(r * 2.0, r * 2.0)), color.gamma_multiply(0.6), 3.5);
+    painter.circle_stroke(c, r, Stroke::new(w, color));
+    painter.line_segment([left, tip], Stroke::new(w, color));
+    painter.line_segment([right, tip], Stroke::new(w, color));
+    painter.circle_filled(c, r * 0.32, pal().card);
+    painter.circle_stroke(c, r * 0.32, Stroke::new(w * 0.8, color));
 }
 
 // ---------------------------------------------------------------- widgets --
@@ -663,11 +844,7 @@ impl eframe::App for SettingsApp {
             .frame(egui::Frame::new().fill(header_fill(p)).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mood = match &self.status {
-                        Some(s) if s.device.connected => Mood::Happy,
-                        _ => Mood::Neutral,
-                    };
-                    buddy::show(ui, 38.0, Face::idle(mood, self.time()));
+                    // No face here: the buddy shows up once, in the status card below.
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new("Rusty Buddy").size(18.0).strong());
@@ -677,6 +854,7 @@ impl eframe::App for SettingsApp {
                         // Right to left, so the tabs come in reverse order.
                         let options = [
                             (Tab::General, self.t("General")),
+                            (Tab::Fuel, self.t("Fuel")),
                             (Tab::Tools, self.t("AI tools")),
                             (Tab::Display, self.t("Display")),
                         ];
@@ -696,6 +874,7 @@ impl eframe::App for SettingsApp {
                     match self.tab {
                         Tab::Display => self.display(ui),
                         Tab::Tools => self.tools(ui),
+                        Tab::Fuel => self.fuel(ui),
                         Tab::General => self.general(ui),
                     }
                     ui.add_space(8.0);
@@ -770,6 +949,8 @@ impl SettingsApp {
                 }
                 section(ui, self.t("Status"));
                 self.device_card(ui, &status);
+                section(ui, self.t("Live view"));
+                self.live_card(ui, &status);
             }
             None => {
                 section(ui, self.t("Status"));
@@ -792,6 +973,23 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.label(tt("Orientation"));
             orientation_picker(ui, &mut d.rotation, lang);
+        });
+
+        section(ui, tt("Gauges"));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tt("Gauges show"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    chips(ui, &mut d.gauges, &[(Gauges::Used, tt("What's used")), (Gauges::Left, tt("What's left"))]);
+                });
+            });
+            hint(
+                ui,
+                match d.gauges {
+                    Gauges::Left => tt("Full when a limit is fresh, empty when nothing is left."),
+                    Gauges::Used => tt("Empty when a limit is fresh, full when it is used up."),
+                },
+            );
         });
 
         section(ui, tt("Power"));
@@ -831,6 +1029,71 @@ impl SettingsApp {
                         }
                     });
                 });
+            });
+        });
+    }
+
+    /// The live bridge: a switch, then the display's picture; a click on it taps the display.
+    fn live_card(&mut self, ui: &mut egui::Ui, status: &Status) {
+        let p = pal();
+        let lang = self.lang();
+        let was = self.live.on;
+        card(ui, |ui| {
+            toggle_row(
+                ui,
+                &mut self.live.on,
+                tr(lang, "Live bridge"),
+                Some(tr(lang, "Shows here what the display shows right now. Click the picture to tap the display.")),
+            );
+            if self.live.on && !was {
+                self.live.since = Instant::now();
+            }
+            self.live.pump(ui.ctx());
+            if !self.live.on {
+                return;
+            }
+            ui.add_space(8.0);
+            if !status.device.connected {
+                ui.horizontal(|ui| {
+                    dot(ui, p.amber);
+                    ui.label(RichText::new(tr(lang, "The display is not connected.")).color(p.muted));
+                });
+                return;
+            }
+            let (Some(tex), true) = (self.live.texture.clone(), self.live.fresh()) else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr(lang, "Waiting for the display…")).color(p.muted));
+                });
+                return;
+            };
+            let (w, h) = (self.live.size.0 as f32, self.live.size.1 as f32);
+            // whole pixels when there is room (sharp), else fit the width
+            let fit = (ui.available_width() / w).min(2.0);
+            let scale = if fit >= 1.0 { fit.floor() } else { fit };
+            let size = vec2(w * scale, h * scale);
+            ui.vertical_centered(|ui| {
+                let resp = ui.add(
+                    egui::Image::new((tex.id(), size)).corner_radius(CornerRadius::same(8)).sense(Sense::click()),
+                );
+                let rect = resp.rect;
+                ui.painter().rect_stroke(rect.expand(1.5), CornerRadius::same(9), Stroke::new(1.5, p.edge), StrokeKind::Outside);
+                // "live" tag in the corner
+                let pulse = 0.55 + 0.45 * (self.time() * 3.0).sin().abs() as f32;
+                let tag = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), vec2(46.0, 18.0));
+                ui.painter().rect_filled(tag, CornerRadius::same(5), Color32::from_black_alpha(170));
+                ui.painter().circle_filled(tag.left_center() + vec2(9.0, 0.0), 3.5, p.red.gamma_multiply(pulse));
+                ui.painter().text(tag.left_center() + vec2(17.0, 0.0), Align2::LEFT_CENTER, "LIVE", FontId::proportional(11.0), Color32::WHITE);
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked()
+                    && let Some(pos) = resp.interact_pointer_pos()
+                {
+                    let x = ((pos.x - rect.left()) / scale).clamp(0.0, w - 1.0) as i32;
+                    let y = ((pos.y - rect.top()) / scale).clamp(0.0, h - 1.0) as i32;
+                    let _ = ipc::send(&Request::Tap { x, y });
+                }
             });
         });
     }
@@ -1151,6 +1414,201 @@ impl SettingsApp {
         });
     }
 
+    // ------------------------------------------------------------- fuel --
+    fn fuel(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        let status = self.status.clone().unwrap_or_default().fuel;
+        let place_set = self.cfg.fuel.has_place();
+        if !place_set {
+            self.places.editing = true;
+        }
+
+        section(ui, t("Fuel prices"));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                let color = if status.active && status.error.is_none() { p.accent } else { p.faint };
+                paint_pump(ui.painter(), rect, color);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let (line, color) = if !place_set {
+                        (t("Pick your place below.").to_string(), p.muted)
+                    } else if let Some(e) = &status.error {
+                        (format!("{} ({e})", t("No prices right now")), p.amber)
+                    } else if status.loading || status.updated_at.is_none() {
+                        (t("Reading prices…").to_string(), p.muted)
+                    } else if status.stations == 0 {
+                        (t("No station within this radius.").to_string(), p.amber)
+                    } else {
+                        let when = status
+                            .updated_at
+                            .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0))
+                            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                            .unwrap_or_default();
+                        (
+                            format!(
+                                "{} {} {} {} · {} {when}",
+                                status.stations,
+                                t("stations within"),
+                                self.cfg.fuel.radius_km.round(),
+                                "km",
+                                t("updated")
+                            ),
+                            p.green,
+                        )
+                    };
+                    ui.label(RichText::new(line).color(color).strong());
+                    hint(ui, t("On the display: swipe up from the bottom edge and tap Fuel. Prices update every five minutes."));
+                });
+            });
+        });
+
+        section(ui, t("Location"));
+        card(ui, |ui| {
+            if self.places.editing {
+                self.place_search(ui);
+            } else {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+                    paint_pin(ui.painter(), rect, p.accent);
+                    ui.add(egui::Label::new(RichText::new(&self.cfg.fuel.place).size(15.0).strong()).truncate());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(t("Change")).clicked() {
+                            self.places.editing = true;
+                            self.places.query.clear();
+                            self.places.results.clear();
+                        }
+                    });
+                });
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(t("Radius"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let r = &mut self.cfg.fuel.radius_km;
+                    chips(ui, r, &[(15.0, "15 km"), (10.0, "10 km"), (5.0, "5 km"), (2.0, "2 km")]);
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Petrol"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    chips(ui, &mut self.cfg.fuel.petrol, &[(Petrol::E10, "Super E10"), (Petrol::E5, "Super E5")]);
+                });
+            });
+            hint(ui, t("The display shows diesel and this petrol for the stations around you."));
+        });
+        ui.add_space(4.0);
+        hint(ui, t("No account or key needed. Germany only."));
+        ui.label(RichText::new(format!("{} {}", t("Prices:"), fuel::SOURCE)).color(p.faint).size(11.5));
+    }
+
+    /// Address field with suggestions underneath, like a parcel service's form.
+    fn place_search(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        let ctx = ui.ctx().clone();
+        self.places.pump(&ctx, lang);
+        let s = &mut self.places;
+
+        // Arrow keys move through the suggestions while the field has focus.
+        let id = ui.scope_id().with("place-query");
+        let focused = ctx.memory(|m| m.has_focus(id));
+        if focused && !s.results.is_empty() {
+            ui.input_mut(|i| {
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                    s.selected = (s.selected + 1).min(s.results.len() - 1);
+                }
+                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                    s.selected = s.selected.saturating_sub(1);
+                }
+            });
+        }
+        let mut picked: Option<Place> = None;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 28.0), Sense::hover());
+            paint_pin(ui.painter(), rect, if s.query.is_empty() { p.faint } else { p.accent });
+            let w = ui.available_width() - if self.cfg.fuel.has_place() { 84.0 } else { 30.0 };
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut s.query)
+                    .id(id)
+                    .hint_text(t("Street, number, town"))
+                    .desired_width(w.max(120.0))
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            if resp.changed() {
+                s.typed_at = Instant::now();
+            }
+            if !focused && s.query.is_empty() && !resp.has_focus() {
+                resp.request_focus();
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                picked = s.results.get(s.selected).cloned();
+            }
+            if s.in_flight {
+                ui.spinner();
+            }
+            if self.cfg.fuel.has_place() && (ui.button(t("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                cancel = true;
+            }
+        });
+
+        let q = s.query.trim();
+        if !s.results.is_empty() {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(p.widget)
+                .stroke(Stroke::new(1.0, p.edge))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for (i, place) in s.results.iter().enumerate() {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                        if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                            s.selected = i;
+                        }
+                        let painter = ui.painter();
+                        if i == s.selected {
+                            sketch_fill(painter, rect, p.accent, 6, Lead::Top, 0.55);
+                        }
+                        let pin = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(14.0, 18.0));
+                        paint_pin(painter, pin, if i == s.selected { p.accent } else { p.faint });
+                        painter.text(pos2(rect.left() + 34.0, rect.top() + 13.0), Align2::LEFT_CENTER, &place.main, FontId::proportional(14.5), p.text);
+                        painter.text(pos2(rect.left() + 34.0, rect.top() + 30.0), Align2::LEFT_CENTER, &place.sub, FontId::proportional(12.0), p.muted);
+                        if resp.clicked() {
+                            picked = Some(place.clone());
+                        }
+                    }
+                });
+            ui.label(RichText::new("© OpenStreetMap").color(p.faint).size(10.5));
+        } else if s.error {
+            hint(ui, t("The address search is not reachable right now."));
+        } else if q.chars().count() >= 3 && !s.in_flight && s.asked == q {
+            hint(ui, t("No address found. Try the street with the town."));
+        } else if q.chars().count() < 3 {
+            hint(ui, t("Type your address; pick it from the list."));
+        }
+
+        if let Some(place) = picked {
+            let f = &mut self.cfg.fuel;
+            f.place = place.label;
+            f.lat = place.lat;
+            f.lng = place.lng;
+            let s = &mut self.places;
+            s.editing = false;
+            s.query.clear();
+            s.results.clear();
+            s.asked.clear();
+        } else if cancel {
+            self.places.editing = false;
+        }
+    }
+
     // ---------------------------------------------------------- general --
     fn general(&mut self, ui: &mut egui::Ui) {
         let p = pal();
@@ -1177,9 +1635,14 @@ impl SettingsApp {
             hint(ui, t("The display follows the app's language."));
         });
 
-        section(ui, t("System"));
+        section(ui, t("Autostart"));
         card(ui, |ui| {
-            toggle_row(ui, &mut self.cfg.autostart, t("Start with the system"), None);
+            toggle_row(
+                ui,
+                &mut self.cfg.autostart,
+                t("Start Rusty Buddy automatically"),
+                Some(t("Starts with your computer, so the display shows your limits right away.")),
+            );
         });
 
         section(ui, t("Updates"));

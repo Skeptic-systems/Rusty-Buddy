@@ -32,6 +32,13 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Error" => "Fehler",
         // settings window
         "Display" => "Display",
+        "Live view" => "Live-Ansicht",
+        "Live bridge" => "Live-Bridge",
+        "Shows here what the display shows right now. Click the picture to tap the display." => {
+            "Zeigt hier, was gerade auf dem Display zu sehen ist. Ein Klick aufs Bild tippt aufs Display."
+        }
+        "The display is not connected." => "Das Display ist nicht verbunden.",
+        "Waiting for the display…" => "Warte aufs Display …",
         "General" => "Allgemein",
         "Firmware" => "Firmware",
         "Update firmware" => "Firmware aktualisieren",
@@ -50,7 +57,6 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Display is off" => "Display ist aus",
         "Turn on" => "Einschalten",
         "Turn off" => "Ausschalten",
-        "Start with the system" => "Mit dem System starten",
         "Language" => "Sprache",
         "Automatic" => "Automatisch",
         "Check usage every" => "Nutzung abfragen alle",
@@ -136,6 +142,45 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Touch debug" => "Touch-Debug",
         "Updates" => "Updates",
         "flipped" => "gedreht",
+        "Gauges" => "Anzeigen",
+        "Gauges show" => "Anzeigen zeigen",
+        "What's left" => "Was übrig ist",
+        "What's used" => "Was verbraucht ist",
+        "Full when a limit is fresh, empty when nothing is left." => "Voll, wenn ein Limit frisch ist, leer, wenn nichts mehr übrig ist.",
+        "Empty when a limit is fresh, full when it is used up." => "Leer, wenn ein Limit frisch ist, voll, wenn es aufgebraucht ist.",
+        "left" => "übrig",
+        "Autostart" => "Autostart",
+        "Start Rusty Buddy automatically" => "Rusty Buddy automatisch starten",
+        "Starts with your computer, so the display shows your limits right away." => {
+            "Startet mit deinem Computer, damit das Display deine Limits gleich anzeigt."
+        }
+        // fuel prices
+        "Fuel" => "Tanken",
+        "Fuel prices" => "Spritpreise",
+        "Pick your place below." => "Wähle unten deinen Standort.",
+        "No prices right now" => "Gerade keine Preise",
+        "Reading prices…" => "Lese Preise…",
+        "No station within this radius." => "Keine Tankstelle in diesem Umkreis.",
+        "stations within" => "Tankstellen im Umkreis von",
+        "updated" => "Stand",
+        "On the display: swipe up from the bottom edge and tap Fuel. Prices update every five minutes." => {
+            "Auf dem Display: vom unteren Rand nach oben wischen und Tanken antippen. Die Preise kommen alle fünf Minuten neu."
+        }
+        "Location" => "Standort",
+        "Change" => "Ändern",
+        "Cancel" => "Abbrechen",
+        "Radius" => "Umkreis",
+        "Petrol" => "Benzin",
+        "The display shows diesel and this petrol for the stations around you." => {
+            "Das Display zeigt Diesel und diese Benzinsorte für die Tankstellen um dich herum."
+        }
+        "Street, number, town" => "Straße, Hausnummer, Ort",
+        "The address search is not reachable right now." => "Die Adresssuche ist gerade nicht erreichbar.",
+        "No address found. Try the street with the town." => "Keine Adresse gefunden. Versuch es mit Straße und Ort.",
+        "Type your address; pick it from the list." => "Tipp deine Adresse ein und wähl sie aus der Liste.",
+        "No station nearby" => "Keine Tankstelle",
+        "No account or key needed. Germany only." => "Kein Konto und kein Schlüssel nötig. Nur Deutschland.",
+        "Prices:" => "Preise:",
         _ => en,
     }
 }

@@ -11,6 +11,35 @@
 #include "../src/ui.h"
 
 AppState g_state;
+
+// The display asks the app for a station map; the sim answers from sim/map-<w>x<h>.txt
+// (first line "hx hy sx sy mpx", second line the line string).
+static char map_id[40];
+static int map_w, map_h;
+static void map_request(const char* id, int w, int h) {
+  snprintf(map_id, sizeof map_id, "%s", id);
+  map_w = w;
+  map_h = h;
+  printf("map request %s %dx%d\n", id, w, h);
+}
+static void map_answer() {
+  char path[64];
+  snprintf(path, sizeof path, "map-%dx%d.txt", map_w, map_h);
+  FILE* f = fopen(path, "rb");
+  if (!f) {
+    printf("no %s\n", path);
+    return;
+  }
+  static char lines[16384];
+  int hx, hy, sx, sy, mpx;
+  if (fscanf(f, "%d %d %d %d %d ", &hx, &hy, &sx, &sy, &mpx) == 5 && fgets(lines, sizeof lines, f)) {
+    lines[strcspn(lines, "\r\n")] = 0;
+    MapAnswer m = {map_id, "", (int16_t)hx, (int16_t)hy, (int16_t)sx, (int16_t)sy, mpx, lines};
+    ui_on_map(m);
+  }
+  fclose(f);
+}
+
 static uint32_t g_ms = 0;
 uint32_t millis() { return g_ms; }
 
@@ -169,6 +198,12 @@ int main(int argc, char** argv) {
   ui_on_state();
   snprintf(path, sizeof path, "%s-1-home.ppm", out);
   shot(path);
+  g_state.show_left = false;  // gauges show what is used
+  ui_on_state();
+  snprintf(path, sizeof path, "%s-1b-home-used.ppm", out);
+  shot(path);
+  g_state.show_left = true;
+  ui_on_state();
 
   swipe(W / 2, H - 6, H - 120);  // up from the bottom edge: app launcher
   snprintf(path, sizeof path, "%s-6-launcher.ppm", out);
@@ -176,6 +211,82 @@ int main(int argc, char** argv) {
   swipe(W / 2, 80, 200);  // down: back to the tracker
   snprintf(path, sizeof path, "%s-7-back.ppm", out);
   shot(path);
+
+  // fuel app: before the app sent a place, then with prices
+  swipe(W / 2, H - 6, H - 120);
+  tap(landscape ? 160 : 176, landscape ? 112 : 175);  // "Fuel" tile
+  snprintf(path, sizeof path, "%s-8a-fuel-empty.ppm", out);
+  shot(path);
+  {
+    FuelData& f = g_state.fuel;
+    f.received = true;
+    f.set = true;
+    strcpy(f.place, "Langwieder Hauptstr. 10");
+    strcpy(f.petrol, "E5");
+    f.radius = 5;
+    f.updated = now - 120;
+    const struct {
+      const char* n;
+      const char* a;
+      int d;
+      bool o;
+      int di, b;
+    } st[] = {{"ARAL", "Bodenseestr. 252", 8, true, 1689, 1799},
+              {"Shell", "Verdistr. 141", 14, true, 1659, 1779},
+              {"JET", "Landsberger Str. 448", 21, true, 1639, 1749},
+              {"Total", "Am Knie 6", 27, true, 1669, 1769},
+              {"star", "Pasinger Str. 3", 33, false, 1649, 1759},
+              {"Esso", "Fürstenrieder Str. 270", 39, true, 1699, 1819},
+              {"Tankstelle Müller Söhne", "Lochhausener Str. 21", 44, true, 1679, 0}};
+    f.count = sizeof st / sizeof st[0];
+    for (int i = 0; i < f.count; i++) {
+      snprintf(f.st[i].id, sizeof f.st[i].id, "st-%d", i);
+      strcpy(f.st[i].name, st[i].n);
+      strcpy(f.st[i].street, st[i].a);
+      f.st[i].dist = st[i].d;
+      f.st[i].open = st[i].o;
+      f.st[i].diesel = st[i].di;
+      f.st[i].petrol = st[i].b;
+    }
+    // a typical day: dear in the morning, cheaper in the evening, gaps at first
+    for (int i = 0; i < FUEL_SLOTS; i++) {
+      int hour = (14 + i / 2) % 24;  // slot 0 = 24 h ago
+      int base = (hour >= 20 || hour < 1) ? 0 : (hour < 6 ? 60 : (hour < 12 ? 90 - (hour - 6) * 8 : 40 - (hour - 12) * 3));
+      f.hist_petrol[i] = i < 6 ? 0 : 1749 + base + (i % 3) * 4;
+      f.hist_diesel[i] = i < 6 ? 0 : 1639 + base - 10 + (i % 4) * 3;
+    }
+    f.sort = FuelSort::Petrol;
+    ui_on_fuel();
+  }
+  snprintf(path, sizeof path, "%s-8b-fuel.ppm", out);
+  shot(path);
+  tap(W * 3 / 4, 72);  // Diesel tile: sort by diesel
+  snprintf(path, sizeof path, "%s-8c-fuel-diesel.ppm", out);
+  shot(path);
+  // a station's sketch map: waiting, half drawn, done
+  ui_on_map_request = map_request;
+  tap(60, landscape ? 120 : 128);  // first row
+  snprintf(path, sizeof path, "%s-8f-map-wait.ppm", out);
+  shot(path);
+  map_answer();
+  run(300);
+  lv_refr_now(nullptr);
+  snprintf(path, sizeof path, "%s-8g-map-drawing.ppm", out);
+  shot(path);
+  run(2000);
+  snprintf(path, sizeof path, "%s-8h-map.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+  run(400);
+  tap(W - 29, H - 16);  // trend button
+  snprintf(path, sizeof path, "%s-8d-trend.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+  swipe(W / 2, H - 6, H - 120);
+  snprintf(path, sizeof path, "%s-8e-launcher-fuel.ppm", out);
+  shot(path);
+  tap(landscape ? 58 : 63, landscape ? 112 : 175);  // "Usage" tile: back to the tracker
+  run(400);
 
   tap(W - 61, H - 13);  // "$" button in the footer
   snprintf(path, sizeof path, "%s-5-costs.ppm", out);
