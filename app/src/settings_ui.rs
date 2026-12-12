@@ -26,6 +26,7 @@ use crate::{
     i18n::tr,
     ipc::{self, Request},
     status::{ProviderStatus, Status},
+    timesheet::{self, Customer, Sheet},
 };
 
 // ---------------------------------------------------------------- palette --
@@ -113,6 +114,7 @@ enum Tab {
     Display,
     Tools,
     Fuel,
+    Time,
     General,
 }
 
@@ -121,6 +123,7 @@ pub fn run(page: Option<&str>) -> anyhow::Result<()> {
         Some("general") => Tab::General,
         Some("tools") => Tab::Tools,
         Some("fuel") => Tab::Fuel,
+        Some("time") => Tab::Time,
         _ => Tab::Display,
     };
     let size = 64;
@@ -258,6 +261,7 @@ struct SettingsApp {
     title_bar_light: Option<bool>,
     places: PlaceSearch,
     live: LiveView,
+    time: TimeUi,
 }
 
 /// The live bridge: what the display shows, mirrored into this window.
@@ -399,6 +403,7 @@ impl SettingsApp {
             title_bar_light: None,
             places: PlaceSearch::new(),
             live: LiveView::new(),
+            time: TimeUi::new(),
         };
         app.poll();
         app
@@ -854,6 +859,7 @@ impl eframe::App for SettingsApp {
                         // Right to left, so the tabs come in reverse order.
                         let options = [
                             (Tab::General, self.t("General")),
+                            (Tab::Time, self.t("Time")),
                             (Tab::Fuel, self.t("Fuel")),
                             (Tab::Tools, self.t("AI tools")),
                             (Tab::Display, self.t("Display")),
@@ -875,6 +881,7 @@ impl eframe::App for SettingsApp {
                         Tab::Display => self.display(ui),
                         Tab::Tools => self.tools(ui),
                         Tab::Fuel => self.fuel(ui),
+                        Tab::Time => self.time_tab(ui),
                         Tab::General => self.general(ui),
                     }
                     ui.add_space(8.0);
@@ -1692,6 +1699,856 @@ impl SettingsApp {
         });
     }
 }
+
+// ------------------------------------------------------------- time tab --
+
+/// Diagonal hatching inside a circle, the same strokes as `hatch`.
+fn hatch_disc(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, gap: f32) {
+    if r < 2.0 {
+        return;
+    }
+    let s2 = std::f32::consts::SQRT_2;
+    let k0 = c.x + c.y;
+    let mut k = k0 - r * s2 + 2.0;
+    while k < k0 + r * s2 {
+        let off = (k - k0) / 2.0;
+        let d2 = r * r - 2.0 * off * off;
+        if d2 > 1.0 {
+            let h = d2.sqrt() / s2;
+            painter.line_segment([pos2(c.x + off - h, c.y + off + h), pos2(c.x + off + h, c.y + off - h)], Stroke::new(1.0, color));
+        }
+        k += gap;
+    }
+}
+
+/// Diagonal hatching inside a closed shape.
+fn hatch_poly(painter: &egui::Painter, pts: &[Pos2], color: Color32, gap: f32) {
+    let f = |p: &Pos2| p.x + p.y;
+    let lo = pts.iter().map(f).fold(f32::MAX, f32::min);
+    let hi = pts.iter().map(f).fold(f32::MIN, f32::max);
+    let mut k = lo + 2.0;
+    while k < hi {
+        let mut xs: Vec<f32> = Vec::new();
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            let (fa, fb) = (f(&a) - k + 0.25, f(&b) - k + 0.25);
+            if (fa < 0.0) != (fb < 0.0) {
+                xs.push(a.x + (b.x - a.x) * fa / (fa - fb));
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        for pair in xs.as_chunks::<2>().0 {
+            if pair[1] - pair[0] > 1.5 {
+                painter.line_segment(
+                    [pos2(pair[0] + 0.6, k - pair[0] - 0.6), pos2(pair[1] - 0.6, k - pair[1] + 0.6)],
+                    Stroke::new(1.0, color),
+                );
+            }
+        }
+        k += gap;
+    }
+}
+
+/// A light wash under a shape: triangles from its middle.
+fn tint_poly(painter: &egui::Painter, pts: &[Pos2], color: Color32) {
+    let n = pts.len() as f32;
+    let c = pos2(pts.iter().map(|p| p.x).sum::<f32>() / n, pts.iter().map(|p| p.y).sum::<f32>() / n);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c, color);
+    for p in pts {
+        mesh.colored_vertex(*p, color);
+    }
+    for i in 0..pts.len() as u32 {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % pts.len() as u32);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// A customer icon from the shared icon set (firmware/src/time_icons.inc), drawn
+/// the same way the display draws it.
+fn paint_cust_icon(painter: &egui::Painter, rect: Rect, icon: &str, color: Color32) {
+    let Some(icon) = timesheet::icons().get(timesheet::icon_index(icon)) else { return };
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - vec2(s / 2.0, s / 2.0);
+    let at = |x: f32, y: f32| o + vec2(x * s / 100.0, y * s / 100.0);
+    let lw = (s / 16.0).max(1.6);
+    let gap = (s / 9.0).clamp(3.0, 5.0);
+    let bg = pal().card;
+    let points = |v: &[f32]| v.as_chunks::<2>().0.iter().map(|p| at(p[0], p[1])).collect::<Vec<_>>();
+    for cmd in &icon.cmds {
+        let v = &cmd.v;
+        match cmd.op {
+            'L' | 'T' => {
+                let w = if cmd.op == 'T' { lw * 2.0 } else { lw };
+                painter.add(egui::Shape::line(points(v), Stroke::new(w, color)));
+            }
+            'P' => {
+                let pts = points(v);
+                if pts.len() >= 3 {
+                    tint_poly(painter, &pts, color.gamma_multiply(0.16));
+                    hatch_poly(painter, &pts, color.gamma_multiply(0.5), gap);
+                    painter.add(egui::Shape::closed_line(pts, Stroke::new(lw, color)));
+                }
+            }
+            'F' | 'W' if v.len() >= 4 => {
+                let r = Rect::from_min_max(at(v[0], v[1]), at(v[2], v[3]));
+                if cmd.op == 'F' {
+                    sketch_fill(painter, r, color, (s / 12.0) as u8, Lead::Top, 1.0);
+                } else {
+                    painter.rect(r, CornerRadius::same((s / 24.0) as u8), bg, Stroke::new(lw * 0.8, color), StrokeKind::Inside);
+                }
+            }
+            'O' | 'B' | 'C' | 'D' if v.len() >= 3 => {
+                let (c, r) = (at(v[0], v[1]), (v[2] * s / 100.0).max(1.5));
+                match cmd.op {
+                    'D' => {
+                        painter.circle_filled(c, r, color);
+                    }
+                    'B' => {
+                        painter.circle_filled(c, r, bg);
+                        painter.circle_stroke(c, r, Stroke::new(lw, color));
+                    }
+                    'O' => {
+                        painter.circle_filled(c, r, color.gamma_multiply(0.16));
+                        hatch_disc(painter, c, r - lw, color.gamma_multiply(0.5), gap);
+                        painter.circle_stroke(c, r, Stroke::new(lw, color));
+                    }
+                    _ => {
+                        painter.circle_stroke(c, r, Stroke::new(lw, color));
+                    }
+                }
+            }
+            'A' if v.len() >= 5 => {
+                let (c, r) = (at(v[0], v[1]), v[2] * s / 100.0);
+                let steps = ((v[4] - v[3]) / 6.0).ceil().max(2.0) as usize;
+                let pts = (0..=steps).map(|i| polar(c, r, v[3] + (v[4] - v[3]) * i as f32 / steps as f32)).collect();
+                painter.add(egui::Shape::line(pts, Stroke::new(lw, color)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The Time app's logo, as on the display: a stopwatch with a hatched rim.
+fn paint_stopwatch(painter: &egui::Painter, rect: Rect, color: Color32, hand_deg: f32) {
+    let s = rect.width().min(rect.height());
+    let o = rect.center() - vec2(s / 2.0, s / 2.0);
+    let at = |x: f32, y: f32| o + vec2(x * s, y * s);
+    let lw = (s / 16.0).max(1.5);
+    let c = at(0.5, 0.57);
+    let r = s * 0.36;
+    let st = Stroke::new(lw, color);
+    painter.line_segment([at(0.5, 0.21), at(0.5, 0.13)], st);
+    painter.line_segment([at(0.40, 0.10), at(0.60, 0.10)], Stroke::new(lw * 1.3, color));
+    painter.line_segment([polar(c, r + lw, 315.0), polar(c, r + lw + s * 0.07, 315.0)], Stroke::new(lw * 1.3, color));
+    painter.circle_filled(c, r, color.gamma_multiply(0.16));
+    hatch_disc(painter, c, r - lw, color.gamma_multiply(0.5), 4.0);
+    let face = r * 0.74;
+    painter.circle_filled(c, face, pal().card);
+    painter.circle_stroke(c, r, st);
+    painter.circle_stroke(c, face, Stroke::new(lw * 0.7, color));
+    for i in 0..4 {
+        let deg = i as f32 * 90.0 + 270.0;
+        painter.line_segment([polar(c, face - 1.5, deg), polar(c, face - 1.5 - (face / 4.0).max(2.0), deg)], Stroke::new(1.0, color));
+    }
+    painter.line_segment([c, polar(c, face - lw - 1.0, hand_deg + 270.0)], st);
+    painter.circle_filled(c, lw, color);
+}
+
+/// A drawn tick, for things that are done.
+fn check_mark(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+    let c = rect.center();
+    ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, 0.0), c + vec2(-1.5, 3.5), c + vec2(5.0, -4.0)], Stroke::new(1.8, color)));
+}
+
+fn local_day(t: i64, german: bool) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(t, 0)
+        .single()
+        .map(|d| if german { d.format("%d.%m.%Y").to_string() } else { d.format("%b %-d, %Y").to_string() })
+        .unwrap_or_default()
+}
+
+fn local_hm(t: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_opt(t, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
+}
+
+/// Registering the MCP server with Claude Code / Codex runs in the background.
+#[derive(Default)]
+struct McpState {
+    claude: bool,
+    codex: bool,
+    checked: Option<Instant>,
+    busy: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<String, String>>>>,
+}
+
+/// The Time tab: the time sheet as last read, and what is being typed.
+struct TimeUi {
+    sheet: Sheet,
+    mtime: Option<SystemTime>,
+    /// Customer whose details are open.
+    open: Option<String>,
+    /// Customer whose bill waits for a confirm.
+    confirm: Option<String>,
+    new_name: String,
+    new_icon: String,
+    adding: bool,
+    // add a time afterwards (for the open customer)
+    entry_date: String,
+    entry_from: String,
+    entry_to: String,
+    entry_note: String,
+    // edit the open customer
+    edit_for: Option<String>,
+    edit_name: String,
+    edit_note: String,
+    message: Option<(bool, String)>,
+    mcp: McpState,
+}
+
+impl TimeUi {
+    fn new() -> Self {
+        Self {
+            sheet: Sheet::load(),
+            mtime: timesheet::modified(),
+            open: None,
+            confirm: None,
+            new_name: String::new(),
+            new_icon: "person".into(),
+            adding: false,
+            entry_date: String::new(),
+            entry_from: String::new(),
+            entry_to: String::new(),
+            entry_note: String::new(),
+            edit_for: None,
+            edit_name: String::new(),
+            edit_note: String::new(),
+            message: None,
+            mcp: McpState::default(),
+        }
+    }
+
+    /// Picks up changes from the display, the tray menu or an AI (MCP).
+    fn refresh(&mut self) {
+        let m = timesheet::modified();
+        if m != self.mtime {
+            self.mtime = m;
+            self.sheet = Sheet::load();
+        }
+        let due = self.mcp.checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
+        if due && !self.mcp.busy.load(Ordering::Relaxed) {
+            self.mcp.checked = Some(Instant::now());
+            self.mcp.claude = crate::mcp::claude_registered();
+            self.mcp.codex = crate::mcp::codex_registered();
+        }
+    }
+
+    /// Applies a change to the time sheet and shows what went wrong, if anything.
+    fn change<T>(&mut self, f: impl FnOnce(&mut Sheet) -> anyhow::Result<T>) -> Option<T> {
+        let r = Sheet::update(f);
+        self.sheet = Sheet::load();
+        self.mtime = timesheet::modified();
+        match r {
+            Ok(v) => {
+                self.message = None;
+                Some(v)
+            }
+            Err(e) => {
+                self.message = Some((true, format!("{e:#}")));
+                None
+            }
+        }
+    }
+}
+
+/// The 16 icons to pick from, drawn; the chosen one gets the drawn fill.
+fn icon_picker(ui: &mut egui::Ui, value: &mut String) {
+    let p = pal();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for name in timesheet::icon_names() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::click());
+            let selected = value == name;
+            let painter = ui.painter();
+            let t = ui.ctx().animate_bool_with_time(resp.id, selected, 0.15);
+            let fill = if resp.hovered() { p.widget_hover } else { p.widget };
+            painter.rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0, if t > 0.0 { p.accent.gamma_multiply(t) } else { p.edge }), StrokeKind::Inside);
+            let color = if selected || resp.hovered() { p.accent } else { p.muted };
+            paint_cust_icon(painter, rect.shrink(8.0), name, color);
+            if resp.on_hover_text(name).clicked() {
+                *value = name.to_string();
+            }
+        }
+    });
+}
+
+impl SettingsApp {
+    fn time_tab(&mut self, ui: &mut egui::Ui) {
+        self.time.refresh();
+        if let Some(r) = self.time.mcp.result.lock().ok().and_then(|mut g| g.take()) {
+            self.time.mcp.checked = None;
+            self.time.message = Some(match r {
+                Ok(m) => (false, m),
+                Err(e) => (true, e),
+            });
+        }
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+
+        if let Some((err, text)) = self.time.message.clone() {
+            ui.add_space(8.0);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    dot(ui, if err { p.red } else { p.green });
+                    ui.add(egui::Label::new(RichText::new(text).color(if err { p.red } else { p.text })).wrap());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("×").clicked() {
+                            self.time.message = None;
+                        }
+                    });
+                });
+            });
+        }
+
+        section(ui, t("Timer"));
+        self.running_card(ui);
+
+        let customers: Vec<Customer> = self.time.sheet.active_customers().cloned().collect();
+        section(ui, &format!("{} · {}", t("Customers"), customers.len()));
+        for c in &customers {
+            self.customer_card(ui, c);
+            ui.add_space(2.0);
+        }
+        self.new_customer(ui);
+
+        let archived: Vec<Customer> = self.time.sheet.customers.iter().filter(|c| c.archived).cloned().collect();
+        if !archived.is_empty() {
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(RichText::new(format!("{} ({})", t("Archived"), archived.len())).color(p.muted))
+                .id_salt("archived")
+                .show(ui, |ui| {
+                    for c in &archived {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                            paint_cust_icon(ui.painter(), r, &c.icon, p.faint);
+                            ui.label(RichText::new(&c.name).color(p.muted));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button(t("Restore")).clicked() {
+                                    let id = c.id.clone();
+                                    self.time.change(|s| {
+                                        if let Some(c) = s.customers.iter_mut().find(|c| c.id == id) {
+                                            c.archived = false;
+                                        }
+                                        Ok(())
+                                    });
+                                }
+                            });
+                        });
+                    }
+                });
+        }
+
+        section(ui, t("Billing"));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Round each bill up to"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    chips(ui, &mut self.cfg.time.rounding_min, &[(30, "30 min"), (15, "15 min"), (6, "6 min"), (0, t("exact"))]);
+                });
+            });
+            hint(ui, t("Billing takes a customer's open times off the list; the bill keeps them and can be undone."));
+        });
+
+        self.mcp_card(ui);
+    }
+
+    fn running_card(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        let now = timesheet::now();
+        let running = self.time.sheet.running.clone();
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
+                match &running {
+                    Some(r) => {
+                        let el = (now - r.start).max(0);
+                        paint_stopwatch(ui.painter(), rect, p.green, (el % 60) as f32 * 6.0);
+                        let name = self.time.sheet.customer(&r.customer).map_or("?", |c| c.name.as_str()).to_string();
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(name).size(16.0).strong());
+                            ui.label(
+                                RichText::new(format!("{} {} · {}:{:02}:{:02}", t("since"), local_hm(r.start), el / 3600, el / 60 % 60, el % 60))
+                                    .color(p.green)
+                                    .monospace(),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if primary(ui, t("Stop")).clicked() {
+                                self.time.change(|s| s.stop(timesheet::now(), None));
+                            }
+                        });
+                    }
+                    None => {
+                        paint_stopwatch(ui.painter(), rect, p.faint, 60.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(t("Nothing running")).size(16.0).strong());
+                            hint(ui, t("Start a timer below, on the display (apps button, Time) or ask Claude or Codex."));
+                        });
+                    }
+                }
+            });
+            let today = self.time.sheet.seconds_between(None, timesheet::day_start(now), i64::MAX, now);
+            let week = self.time.sheet.seconds_between(None, timesheet::week_start(now), i64::MAX, now);
+            ui.label(RichText::new(format!("{} {} · {} {}", t("Today"), timesheet::hm(today), t("This week"), timesheet::hm(week))).color(p.muted).size(12.5));
+        });
+    }
+
+    fn customer_card(&mut self, ui: &mut egui::Ui, c: &Customer) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        let german = lang == Language::De;
+        let now = timesheet::now();
+        let sheet = &self.time.sheet;
+        let running = sheet.running.as_ref().is_some_and(|r| r.customer == c.id);
+        let open = sheet.open_seconds(&c.id, now);
+        let today = sheet.seconds_between(Some(&c.id), timesheet::day_start(now), i64::MAX, now);
+        let n_open = sheet.entries.iter().filter(|e| e.customer == c.id).count();
+        let last_bill = sheet.last_bill(&c.id).cloned();
+        let rounding = self.cfg.time.rounding_min;
+        let is_open = self.time.open.as_deref() == Some(c.id.as_str());
+
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                // icon on a little tile, green while its timer runs
+                let (rect, _) = ui.allocate_exact_size(vec2(42.0, 42.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect(rect, CornerRadius::same(10), p.widget, Stroke::new(1.0, if running { p.green } else { p.edge }), StrokeKind::Inside);
+                paint_cust_icon(painter, rect.shrink(8.0), &c.icon, if running { p.green } else { p.accent });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(&c.name).size(16.0).strong());
+                    let line = format!("{} {} · {} {}", t("Open"), timesheet::hm(open), t("Today"), timesheet::hm(today));
+                    ui.label(RichText::new(line).color(if running { p.green } else { p.text }).size(12.5));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let resp = ui.add(egui::Button::new("").min_size(vec2(30.0, 24.0))).on_hover_text(t("Details"));
+                    let (m, d) = (resp.rect.center(), if is_open { -3.0 } else { 3.0 });
+                    let pen = Stroke::new(1.6, if resp.hovered() { p.text } else { p.muted });
+                    ui.painter().add(egui::Shape::line(vec![m + vec2(-5.0, -d), m + vec2(0.0, d), m + vec2(5.0, -d)], pen));
+                    if resp.clicked() {
+                        self.time.open = if is_open { None } else { Some(c.id.clone()) };
+                        self.time.confirm = None;
+                    }
+                    if ui.add_enabled(n_open > 0 || running, egui::Button::new(t("Bill"))).clicked() {
+                        self.time.confirm = Some(c.id.clone());
+                    }
+                    let (text, fill) = if running { (t("Stop"), p.green) } else { (t("Start"), p.accent) };
+                    let btn = egui::Button::new(RichText::new(format!("     {text}")).color(p.on_accent).strong())
+                        .fill(fill)
+                        .corner_radius(CornerRadius::same(6));
+                    let resp = ui.add(btn);
+                    // the display's play / stop marks, drawn
+                    let m = pos2(resp.rect.left() + 15.0, resp.rect.center().y);
+                    if running {
+                        ui.painter().rect_filled(Rect::from_center_size(m, vec2(9.0, 9.0)), CornerRadius::same(1), p.on_accent);
+                    } else {
+                        let tri = vec![m + vec2(-4.0, -5.5), m + vec2(6.0, 0.0), m + vec2(-4.0, 5.5)];
+                        ui.painter().add(egui::Shape::convex_polygon(tri, p.on_accent, Stroke::NONE));
+                    }
+                    if resp.clicked() {
+                        let id = c.id.clone();
+                        if running {
+                            self.time.change(|s| s.stop(timesheet::now(), None));
+                        } else {
+                            self.time.change(|s| s.start(&id, timesheet::now(), "", "app"));
+                        }
+                    }
+                });
+            });
+
+            if let Some(b) = &last_bill {
+                ui.horizontal(|ui| {
+                    check_mark(ui, p.green);
+                    let mut text = format!("{} {}: {}", t("Billed"), local_day(b.at, german), timesheet::hm(b.billed_seconds));
+                    if !b.note.is_empty() {
+                        text += &format!(" · {}", b.note);
+                    }
+                    ui.label(RichText::new(text).color(p.muted).size(12.0));
+                    if ui.small_button(t("Copy")).on_hover_text(t("Copies the bill with all its times, for your invoice.")).clicked() {
+                        let text = self.bill_text(b, c);
+                        ui.ctx().copy_text(text);
+                        self.time.message = Some((false, t("Bill copied.").into()));
+                    }
+                    if ui.small_button(t("Undo")).on_hover_text(t("Puts the billed times back on the open list.")).clicked() {
+                        let id = b.id.clone();
+                        self.time.change(|s| s.undo_bill(&id));
+                    }
+                });
+            }
+
+            // confirm the bill
+            if self.time.confirm.as_deref() == Some(c.id.as_str()) {
+                let billed = timesheet::round_up(open, rounding);
+                ui.separator();
+                let mut text = format!("{} {} ({} {})", t("Bill"), timesheet::hm(billed), n_open + running as usize, t("times"));
+                if billed != open {
+                    text += &format!(", {} {}", t("recorded"), timesheet::hm(open));
+                }
+                ui.label(RichText::new(text).strong());
+                hint(ui, t("The open time starts from zero again; the bill keeps the times."));
+                ui.horizontal(|ui| {
+                    if primary(ui, t("Bill now")).clicked() {
+                        let id = c.id.clone();
+                        if let Some(b) = self.time.change(|s| s.bill(&id, rounding, "")) {
+                            let text = self.bill_text(&b, c);
+                            ui.ctx().copy_text(text);
+                            self.time.message = Some((false, format!("{} {}", t("Billed and copied to the clipboard:"), c.name)));
+                        }
+                        self.time.confirm = None;
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        self.time.confirm = None;
+                    }
+                });
+            }
+
+            if is_open {
+                ui.separator();
+                self.customer_details(ui, c);
+            }
+        });
+    }
+
+    /// The bill as text for an invoice: every time, then the total.
+    fn bill_text(&self, b: &timesheet::Bill, c: &Customer) -> String {
+        let lang = self.lang();
+        let german = lang == Language::De;
+        let t = |s| tr(lang, s);
+        let mut out = format!("{} · {} {}\n", c.name, t("Billed"), local_day(b.at, german));
+        for e in &b.entries {
+            out += &format!(
+                "{}  {}–{}  {}{}\n",
+                local_day(e.start, german),
+                local_hm(e.start),
+                local_hm(e.end),
+                timesheet::hm(e.seconds()),
+                if e.note.is_empty() { String::new() } else { format!("  {}", e.note) }
+            );
+        }
+        out += &format!("{} {}", t("Total"), timesheet::hm(b.billed_seconds));
+        if b.billed_seconds != b.seconds {
+            out += &format!(" ({} {}, {} {} min)", t("recorded"), timesheet::hm(b.seconds), t("rounded up to"), b.rounding_min);
+        }
+        out.push('\n');
+        out
+    }
+
+    fn customer_details(&mut self, ui: &mut egui::Ui, c: &Customer) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        let german = lang == Language::De;
+        let now = timesheet::now();
+
+        // the last 14 days as drawn bars
+        let day0 = timesheet::day_start(now);
+        let days: Vec<i64> = (0..14)
+            .rev()
+            .map(|i| {
+                let from = day0 - i * 86400;
+                self.time.sheet.seconds_between(Some(&c.id), from, from + 86400, now)
+            })
+            .collect();
+        let max = days.iter().copied().max().unwrap_or(0).max(3600);
+        ui.label(RichText::new(t("Last 14 days")).color(p.muted).size(12.0));
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+        let painter = ui.painter();
+        let slot = rect.width() / 14.0;
+        for (i, secs) in days.iter().enumerate() {
+            let x = rect.left() + i as f32 * slot;
+            let bar = Rect::from_min_max(pos2(x + slot * 0.18, rect.bottom() - 14.0 - (rect.height() - 16.0) * *secs as f32 / max as f32), pos2(x + slot * 0.82, rect.bottom() - 14.0));
+            if *secs > 0 {
+                sketch_fill(painter, bar, if i == 13 { p.accent } else { p.accent.gamma_multiply(0.75) }, 3, Lead::Top, 1.0);
+            } else {
+                painter.rect_filled(Rect::from_min_max(pos2(bar.left(), rect.bottom() - 16.0), pos2(bar.right(), rect.bottom() - 14.0)), CornerRadius::same(1), p.track);
+            }
+            if i % 7 == 6 || i == 0 {
+                use chrono::TimeZone;
+                let d = chrono::Local.timestamp_opt(day0 - (13 - i as i64) * 86400, 0).single();
+                let text = d.map(|d| d.format(if german { "%d.%m." } else { "%b %-d" }).to_string()).unwrap_or_default();
+                painter.text(pos2(x + slot / 2.0, rect.bottom() - 6.0), Align2::CENTER_CENTER, text, FontId::proportional(10.5), p.faint);
+            }
+        }
+
+        // open times
+        let entries: Vec<timesheet::Entry> = self.time.sheet.entries.iter().filter(|e| e.customer == c.id).rev().cloned().collect();
+        ui.add_space(4.0);
+        ui.label(RichText::new(format!("{} · {}", t("Open times"), entries.len())).color(p.muted).size(12.0));
+        if entries.is_empty() {
+            hint(ui, t("No open times."));
+        }
+        let mut delete: Option<String> = None;
+        egui::Grid::new(("entries", &c.id)).num_columns(5).spacing(vec2(12.0, 4.0)).striped(false).show(ui, |ui| {
+            for e in entries.iter().take(40) {
+                ui.label(RichText::new(local_day(e.start, german)).color(p.muted).size(12.5));
+                ui.label(RichText::new(format!("{}–{}", local_hm(e.start), local_hm(e.end))).size(12.5));
+                ui.label(RichText::new(timesheet::hm(e.seconds())).strong().size(12.5));
+                let src = match e.source.as_str() {
+                    "display" => t("display"),
+                    "mcp" => "AI",
+                    _ => "",
+                };
+                let note = if src.is_empty() { e.note.clone() } else if e.note.is_empty() { format!("· {src}") } else { format!("{} · {src}", e.note) };
+                ui.add(egui::Label::new(RichText::new(note).color(p.muted).size(12.0)).truncate());
+                if ui.small_button("×").on_hover_text(t("Delete")).clicked() {
+                    delete = Some(e.id.clone());
+                }
+                ui.end_row();
+            }
+        });
+        if entries.len() > 40 {
+            hint(ui, &format!("… {} {}", entries.len() - 40, t("more")));
+        }
+        if let Some(id) = delete {
+            self.time.change(|s| s.delete_entry(&id).map(|_| ()));
+        }
+
+        // add a time afterwards
+        ui.add_space(4.0);
+        if self.time.entry_date.is_empty() {
+            self.time.entry_date = chrono::Local::now().format("%Y-%m-%d").to_string();
+        }
+        ui.label(RichText::new(t("Add a time")).color(p.muted).size(12.0));
+        ui.horizontal_wrapped(|ui| {
+            let tu = &mut self.time;
+            ui.add(egui::TextEdit::singleline(&mut tu.entry_date).desired_width(100.0).hint_text("2026-12-12"));
+            ui.add(egui::TextEdit::singleline(&mut tu.entry_from).desired_width(60.0).hint_text("09:00"));
+            ui.label("–");
+            ui.add(egui::TextEdit::singleline(&mut tu.entry_to).desired_width(60.0).hint_text("10:30"));
+            ui.add(egui::TextEdit::singleline(&mut tu.entry_note).desired_width(140.0).hint_text(t("Note")));
+            if ui.button(t("Add")).clicked() {
+                let (d, f, to, note) = (tu.entry_date.clone(), tu.entry_from.clone(), tu.entry_to.clone(), tu.entry_note.clone());
+                let start = timesheet::parse_time(&format!("{} {}", d.trim(), f.trim()));
+                let end = timesheet::parse_time(&format!("{} {}", d.trim(), to.trim()));
+                match (start, end) {
+                    (Ok(s), Ok(mut e)) => {
+                        if e <= s {
+                            e += 86400; // past midnight
+                        }
+                        let id = c.id.clone();
+                        if self.time.change(|sh| sh.add_entry(&id, s, e, &note, "app")).is_some() {
+                            self.time.entry_from.clear();
+                            self.time.entry_to.clear();
+                            self.time.entry_note.clear();
+                        }
+                    }
+                    _ => self.time.message = Some((true, t("Write the times like 09:00 and the date like 2026-12-12.").into())),
+                }
+            }
+        });
+
+        // edit
+        ui.add_space(6.0);
+        if self.time.edit_for.as_deref() != Some(c.id.as_str()) {
+            self.time.edit_for = Some(c.id.clone());
+            self.time.edit_name = c.name.clone();
+            self.time.edit_note = c.note.clone();
+        }
+        egui::CollapsingHeader::new(RichText::new(t("Edit customer")).color(p.muted).size(12.5)).id_salt(("edit", &c.id)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Name"));
+                ui.add(egui::TextEdit::singleline(&mut self.time.edit_name).desired_width(200.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label(t("Note"));
+                ui.add(egui::TextEdit::singleline(&mut self.time.edit_note).desired_width(ui.available_width()));
+            });
+            ui.label(t("Icon"));
+            let mut icon = c.icon.clone();
+            icon_picker(ui, &mut icon);
+            if icon != c.icon {
+                let id = c.id.clone();
+                self.time.change(|s| {
+                    if let Some(c) = s.customers.iter_mut().find(|c| c.id == id) {
+                        c.icon = icon;
+                    }
+                    Ok(())
+                });
+            }
+            ui.horizontal(|ui| {
+                let name = self.time.edit_name.trim().to_string();
+                let changed = name != c.name || self.time.edit_note.trim() != c.note;
+                if ui.add_enabled(changed && !name.is_empty(), egui::Button::new(t("Save"))).clicked() {
+                    let (id, note) = (c.id.clone(), self.time.edit_note.trim().to_string());
+                    self.time.change(|s| {
+                        if s.customers.iter().any(|o| o.id != id && o.name.eq_ignore_ascii_case(&name)) {
+                            anyhow::bail!("there is already a customer \"{name}\"");
+                        }
+                        if let Some(c) = s.customers.iter_mut().find(|c| c.id == id) {
+                            c.name = name;
+                            c.note = note;
+                        }
+                        Ok(())
+                    });
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let has_open = !entries.is_empty();
+                    let label = if has_open { t("Delete with its open times") } else { t("Delete customer") };
+                    if ui.button(RichText::new(label).color(p.red)).clicked() {
+                        let id = c.id.clone();
+                        self.time.change(|s| s.delete_customer(&id, true));
+                        self.time.open = None;
+                    }
+                    if ui.button(t("Archive")).on_hover_text(t("Hides the customer; its bills stay.")).clicked() {
+                        let id = c.id.clone();
+                        self.time.change(|s| {
+                            if s.running.as_ref().is_some_and(|r| r.customer == id) {
+                                s.stop(timesheet::now(), None)?;
+                            }
+                            if let Some(c) = s.customers.iter_mut().find(|c| c.id == id) {
+                                c.archived = true;
+                            }
+                            Ok(())
+                        });
+                        self.time.open = None;
+                    }
+                });
+            });
+        });
+
+        // earlier bills
+        let bills: Vec<timesheet::Bill> = self.time.sheet.bills.iter().rev().filter(|b| b.customer == c.id).skip(1).take(10).cloned().collect();
+        if !bills.is_empty() {
+            egui::CollapsingHeader::new(RichText::new(format!("{} ({})", t("Earlier bills"), bills.len())).color(p.muted).size(12.5))
+                .id_salt(("bills", &c.id))
+                .show(ui, |ui| {
+                    for b in &bills {
+                        ui.horizontal(|ui| {
+                            let text = format!("{}: {}", local_day(b.at, german), timesheet::hm(b.billed_seconds));
+                            ui.label(RichText::new(text).size(12.5));
+                            if ui.small_button(t("Copy")).clicked() {
+                                let text = self.bill_text(b, c);
+                                ui.ctx().copy_text(text);
+                                self.time.message = Some((false, t("Bill copied.").into()));
+                            }
+                        });
+                    }
+                });
+        }
+    }
+
+    fn new_customer(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        if !self.time.adding {
+            dashed_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                    paint_cust_icon(ui.painter(), rect, "person", p.faint);
+                    ui.label(RichText::new(if self.time.sheet.customers.is_empty() { t("No customers yet.") } else { t("Another customer?") }).color(p.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary(ui, &format!("+ {}", t("New customer"))).clicked() {
+                            self.time.adding = true;
+                        }
+                    });
+                });
+            });
+            return;
+        }
+        card(ui, |ui| {
+            ui.label(RichText::new(t("New customer")).size(16.0).strong());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                ui.painter().rect(rect, CornerRadius::same(10), p.widget, Stroke::new(1.0, p.edge), StrokeKind::Inside);
+                paint_cust_icon(ui.painter(), rect.shrink(8.0), &self.time.new_icon, p.accent);
+                let resp = ui.add(egui::TextEdit::singleline(&mut self.time.new_name).hint_text(t("Name")).desired_width(200.0).margin(Margin::symmetric(8, 6)));
+                if self.time.new_name.is_empty() && !resp.has_focus() {
+                    resp.request_focus();
+                }
+            });
+            ui.label(RichText::new(t("Icon on the display")).color(p.muted).size(12.0));
+            icon_picker(ui, &mut self.time.new_icon);
+            ui.horizontal(|ui| {
+                let ok = !self.time.new_name.trim().is_empty();
+                if ui.add_enabled(ok, egui::Button::new(RichText::new(t("Add customer")).strong())).clicked() {
+                    let (name, icon) = (self.time.new_name.clone(), self.time.new_icon.clone());
+                    if self.time.change(|s| s.add_customer(&name, &icon, "")).is_some() {
+                        self.time.new_name.clear();
+                        self.time.new_icon = "person".into();
+                        self.time.adding = false;
+                    }
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    self.time.adding = false;
+                }
+            });
+        });
+    }
+
+    /// One click adds Rusty Buddy as an MCP server to Claude Code and Codex.
+    fn mcp_card(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = |s| tr(lang, s);
+        section(ui, t("AI access (MCP)"));
+        card(ui, |ui| {
+            hint(ui, t("Claude Code, Codex and other MCP clients can read and run your time tracking: list customers, start and stop the timer, add times, bill. They also see your usage limits and costs."));
+            ui.add_space(4.0);
+            let busy = self.time.mcp.busy.load(Ordering::Relaxed);
+            for (id, name, registered) in [("claude", "Claude Code", self.time.mcp.claude), ("codex", "Codex", self.time.mcp.codex)] {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                    let color = if id == "claude" { rgb(0xD97757) } else { rgb(0x10A37F) };
+                    paint_tool_mark(ui.painter(), rect, id, color, !registered);
+                    ui.label(RichText::new(name).strong());
+                    if registered {
+                        check_mark(ui, p.green);
+                        ui.label(RichText::new(t("connected")).color(p.green));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !registered && ui.add_enabled(!busy, egui::Button::new(t("Connect"))).clicked() {
+                            self.time.mcp.busy.store(true, Ordering::Relaxed);
+                            let (busy, result) = (self.time.mcp.busy.clone(), self.time.mcp.result.clone());
+                            let ok_text = format!("{name}: {}", t("Rusty Buddy is connected. Start a new session to use it."));
+                            let id = id.to_string();
+                            std::thread::spawn(move || {
+                                let r = if id == "claude" { crate::mcp::register_claude() } else { crate::mcp::register_codex() };
+                                if let Ok(mut g) = result.lock() {
+                                    *g = Some(r.map(|_| ok_text).map_err(|e| format!("{e:#}")));
+                                }
+                                busy.store(false, Ordering::Relaxed);
+                            });
+                        }
+                    });
+                });
+            }
+            if busy {
+                ui.spinner();
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(t("Other clients: start this command (stdio)")).color(p.muted).size(12.0));
+            let mut cmd = format!("\"{}\" --mcp", crate::mcp::command());
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut cmd).font(egui::TextStyle::Monospace).desired_width(ui.available_width() - 96.0).interactive(true));
+                if ui.button(t("Copy")).clicked() {
+                    ui.ctx().copy_text(cmd.clone());
+                }
+            });
+        });
+    }
+}
+
 
 /// Dollar amounts as the tray menu shows them.
 pub fn usd(v: f64) -> String {

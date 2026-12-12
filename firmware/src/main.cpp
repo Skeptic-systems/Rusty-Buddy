@@ -11,6 +11,9 @@
 //     {"t":"map","id":..,"hx":..,"hy":..,"sx":..,"sy":..,"mpx":..,"r":"<lines>"} or {"t":"map","id":..,"err":..}
 //                                                    station map: home and station in pixels, metres per
 //                                                    100 px; lines: kind digit, then 4 chars per point, '.' between
+//     {"t":"time","now":..,"tz":..,"c":[{"id":..,"n":"Acme","i":2,"o":3600,"d":900,"lb":[at,secs]}],
+//      "run":{"c":..,"s":..} or null,"last":..}     time tracking: customers (o = open seconds, d = today,
+//                                                    finished times only), the running timer, the last customer
 //     {"t":"mirror","on":true}                       live bridge: send screen changes for the next 10 s
 //     {"t":"tap","x":..,"y":..}                      a tap from the app's live view
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
@@ -21,6 +24,7 @@
 //     {"t":"hello","fw":"rusty-buddy","ver":"x.y.z","proto":1,...}
 //     {"t":"refresh"}                                user tapped the refresh button
 //     {"t":"map","id":..,"w":..,"h":..}              user opened a station: send its map
+//     {"t":"time","do":"start","c":..} / {"t":"time","do":"stop"}   the Time app's big button
 //     {"t":"fb","W":..,"H":..,"x":..,"y":..,"w":..,"h":..,"d":"<base64>"}
 //                                                    live bridge: a changed band of the screen; d holds runs
 //                                                    of (count u8, rgb565 u16 little endian)
@@ -291,6 +295,38 @@ static void apply_fuel(JsonDocument& doc) {
   ui_on_fuel();
 }
 
+static void apply_time(JsonDocument& doc) {
+  apply_clock(doc);
+  TimeData& t = g_state.time;
+  t.received = true;
+  int n = 0;
+  for (JsonObject jc : doc["c"].as<JsonArray>()) {
+    if (n >= MAX_CUSTOMERS) break;
+    Customer& c = t.c[n++];
+    copy_str(c.id, sizeof c.id, jc["id"] | "");
+    copy_str(c.name, sizeof c.name, jc["n"] | "");
+    c.icon = jc["i"] | 0;
+    c.open = jc["o"] | 0;
+    c.today = jc["d"] | 0;
+    c.bill_at = jc["lb"][0] | (int64_t)0;
+    c.bill_secs = jc["lb"][1] | 0;
+  }
+  t.count = n;
+  JsonObject run = doc["run"].as<JsonObject>();
+  copy_str(t.run_id, sizeof t.run_id, run.isNull() ? "" : (run["c"] | ""));
+  t.run_start = run.isNull() ? 0 : (run["s"] | (int64_t)0);
+  copy_str(t.last, sizeof t.last, doc["last"] | "");
+  ui_on_time();
+}
+
+static void send_time_action(bool start, const char* customer) {
+  JsonDocument doc;
+  doc["t"] = "time";
+  doc["do"] = start ? "start" : "stop";
+  if (start) doc["c"] = customer;
+  send_json(doc);
+}
+
 static void save_fuel_sort(FuelSort s) { prefs.putUChar("fsort", (uint8_t)s); }
 
 static void request_map(const char* id, int w, int h) {
@@ -486,6 +522,9 @@ static void handle_line(char* line) {
   } else if (!strcmp(t, "map")) {
     heard_from_host();
     apply_map(doc);
+  } else if (!strcmp(t, "time")) {
+    heard_from_host();
+    apply_time(doc);
   } else if (!strcmp(t, "mirror")) {
     heard_from_host();
     const bool on = doc["on"] | false;
@@ -673,6 +712,7 @@ void setup() {
   ui_on_refresh_request = request_refresh;
   ui_on_fuel_sort = save_fuel_sort;
   ui_on_map_request = request_map;
+  ui_on_time_action = send_time_action;
   ui_init((cfg_rotation & 1) == 1, paired);
   lv_timer_handler();
 }

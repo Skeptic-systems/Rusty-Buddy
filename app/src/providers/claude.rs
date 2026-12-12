@@ -307,7 +307,7 @@ impl Provider for Claude {
     }
 
     fn fetch(&mut self, http: &ureq::Agent) -> Result<Usage, FetchError> {
-        let mut creds = load_credentials().map_err(|e| FetchError::Auth(format!("{e:#}")))?;
+        let mut creds = load_credentials().map_err(|e| FetchError::NoLogin(format!("{e:#}")))?;
         if creds.expired() {
             creds = self.renew(http, &creds)?;
         }

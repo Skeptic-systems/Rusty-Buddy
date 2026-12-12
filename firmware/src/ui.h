@@ -16,6 +16,8 @@ void ui_init(bool landscape, bool paired);
 void ui_on_state();
 // Call after g_state.fuel changed (new fuel message).
 void ui_on_fuel();
+// Call after g_state.time changed (new time message).
+void ui_on_time();
 // The app's answer to a map request (see ui_on_map_request). Pixel positions are in
 // the map area; `lines` is the app's line string. Copied, so it may be freed after.
 struct MapAnswer {
@@ -38,3 +40,5 @@ extern void (*ui_on_refresh_request)();
 extern void (*ui_on_fuel_sort)(FuelSort sort);
 // Set by main: the user opened a station; ask the app for its map, w x h pixels.
 extern void (*ui_on_map_request)(const char* id, int w, int h);
+// Set by main: the big button of the Time app; start the timer for `customer` or stop it.
+extern void (*ui_on_time_action)(bool start, const char* customer);

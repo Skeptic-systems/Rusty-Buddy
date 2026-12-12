@@ -18,6 +18,8 @@ pub enum Request {
     Mirror,
     /// A click on the live view, as a tap at display pixel (x, y).
     Tap { x: i32, y: i32 },
+    /// Stop the running timer (tray menu).
+    TimeStop,
     Quit,
 }
 

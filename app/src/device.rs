@@ -61,6 +61,8 @@ pub enum Cmd {
     State(Value),
     /// Latest fuel prices (a `fuel` message); firmware before 0.1.9 ignores it.
     Fuel(Value),
+    /// Latest customers and timer (a `time` message); firmware before 0.1.15 ignores it.
+    Time(Value),
     /// A one-off message for the display (a station map), not kept for reconnects.
     Send(Value),
     /// Live bridge on or off (the display mirrors its screen while on).
@@ -82,6 +84,8 @@ pub enum Event {
     RefreshRequested,
     /// The display wants the sketch map of a station, `w` x `h` pixels.
     MapRequested { id: String, w: u32, h: u32 },
+    /// The big button of the Time app: start the timer for `customer`, or stop it.
+    TimeAction { start: bool, customer: String },
     /// Espressif ports that did not answer the handshake (stock firmware).
     Unflashed(Vec<String>),
     PermissionDenied(bool),
@@ -101,6 +105,7 @@ struct Link {
     emit: Box<dyn Fn(Event) + Send>,
     state: Option<Value>,
     fuel: Option<Value>,
+    time: Option<Value>,
     power: bool,
     settings: Option<DeviceSettings>,
     preferred_port: String,
@@ -190,6 +195,7 @@ impl Link {
             emit,
             state: None,
             fuel: None,
+            time: None,
             power: true,
             settings: None,
             preferred_port: String::new(),
@@ -207,6 +213,7 @@ impl Link {
         match cmd {
             Cmd::State(v) => self.state = Some(v),
             Cmd::Fuel(v) => self.fuel = Some(v),
+            Cmd::Time(v) => self.time = Some(v),
             Cmd::Send(_) => {}
             Cmd::Mirror(on) => self.mirror = on,
             Cmd::Power(on) => self.power = on,
@@ -332,6 +339,11 @@ impl Link {
         if let Some(fuel) = &self.fuel {
             let _ = send_line(conn.port.as_mut(), fuel);
         }
+        if let Some(time) = &self.time {
+            let mut v = time.clone();
+            clock_fields(&mut v);
+            let _ = send_line(conn.port.as_mut(), &v);
+        }
         if self.mirror {
             let _ = send_line(conn.port.as_mut(), &json!({"t": "mirror", "on": true}));
         }
@@ -355,6 +367,10 @@ impl Link {
                                 let dim = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
                                 (self.emit)(Event::MapRequested { id: id.to_string(), w: dim("w"), h: dim("h") });
                             }
+                        } else if v["t"] == "time" {
+                            let start = v["do"] == "start";
+                            let customer = v["c"].as_str().unwrap_or("").to_string();
+                            (self.emit)(Event::TimeAction { start, customer });
                         } else if v["t"] == "touch" {
                             log::info!("touch: x {} y {} (raw {} {})", v["x"], v["y"], v["rx"], v["ry"]);
                         }
@@ -381,6 +397,12 @@ impl Link {
                 }
                 Ok(Cmd::Fuel(v)) => {
                     self.fuel = Some(v.clone());
+                    out.push(v);
+                }
+                Ok(Cmd::Time(v)) => {
+                    self.time = Some(v.clone());
+                    let mut v = v;
+                    clock_fields(&mut v);
                     out.push(v);
                 }
                 Ok(Cmd::Send(v)) => out.push(v),

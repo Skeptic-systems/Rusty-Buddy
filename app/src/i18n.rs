@@ -28,6 +28,7 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         }
         // device-facing short errors
         "Login expired" => "Login abgelaufen",
+        "Not signed in" => "Nicht angemeldet",
         "Offline" => "Offline",
         "Error" => "Fehler",
         // settings window
@@ -181,6 +182,83 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "No station nearby" => "Keine Tankstelle",
         "No account or key needed. Germany only." => "Kein Konto und kein Schlüssel nötig. Nur Deutschland.",
         "Prices:" => "Preise:",
+        // time tracking
+        "Time" => "Zeit",
+        "Timer" => "Timer",
+        "Stop timer" => "Timer stoppen",
+        "since" => "seit",
+        "AI access (MCP)" => "KI-Zugriff (MCP)",
+        "Add" => "Hinzufügen",
+        "Add a time" => "Zeit nachtragen",
+        "Add customer" => "Kunde anlegen",
+        "Another customer?" => "Noch ein Kunde?",
+        "Archive" => "Archivieren",
+        "Archived" => "Archiviert",
+        "Bill" => "Abrechnen",
+        "Bill copied." => "Abrechnung kopiert.",
+        "Bill now" => "Jetzt abrechnen",
+        "Billed" => "Abgerechnet",
+        "Billed and copied to the clipboard:" => "Abgerechnet und in die Zwischenablage kopiert:",
+        "Billing" => "Abrechnung",
+        "Billing takes a customer's open times off the list; the bill keeps them and can be undone." => {
+            "Abrechnen nimmt die offenen Zeiten eines Kunden von der Liste; die Abrechnung behält sie und lässt sich rückgängig machen."
+        }
+        "Claude Code, Codex and other MCP clients can read and run your time tracking: list customers, start and stop the timer, add times, bill. They also see your usage limits and costs." => {
+            "Claude Code, Codex und andere MCP-Clients können deine Zeiterfassung lesen und bedienen: Kunden auflisten, Timer starten und stoppen, Zeiten nachtragen, abrechnen. Sie sehen auch deine Nutzungslimits und Kosten."
+        }
+        "Connect" => "Verbinden",
+        "Copies the bill with all its times, for your invoice." => {
+            "Kopiert die Abrechnung mit allen Zeiten, für deine Rechnung."
+        }
+        "Copy" => "Kopieren",
+        "Customers" => "Kunden",
+        "Delete" => "Löschen",
+        "Delete customer" => "Kunde löschen",
+        "Delete with its open times" => "Mit offenen Zeiten löschen",
+        "Details" => "Details",
+        "Earlier bills" => "Frühere Abrechnungen",
+        "Edit customer" => "Kunde bearbeiten",
+        "Hides the customer; its bills stay." => "Blendet den Kunden aus; seine Abrechnungen bleiben.",
+        "Icon" => "Symbol",
+        "Icon on the display" => "Symbol auf dem Display",
+        "Last 14 days" => "Letzte 14 Tage",
+        "Name" => "Name",
+        "New customer" => "Neuer Kunde",
+        "No customers yet." => "Noch keine Kunden.",
+        "No open times." => "Keine offenen Zeiten.",
+        "Note" => "Notiz",
+        "Nothing running" => "Nichts läuft",
+        "Open" => "Offen",
+        "Open times" => "Offene Zeiten",
+        "Other clients: start this command (stdio)" => "Andere Clients: diesen Befehl starten (stdio)",
+        "Puts the billed times back on the open list." => "Legt die abgerechneten Zeiten zurück auf die offene Liste.",
+        "Restore" => "Wiederherstellen",
+        "Round each bill up to" => "Jede Abrechnung aufrunden auf",
+        "Rusty Buddy is connected. Start a new session to use it." => {
+            "Rusty Buddy ist verbunden. Starte eine neue Sitzung, um es zu nutzen."
+        }
+        "Save" => "Speichern",
+        "Start" => "Start",
+        "Start a timer below, on the display (apps button, Time) or ask Claude or Codex." => {
+            "Starte einen Timer hier unten, am Display (Apps-Knopf, Zeit) oder frag Claude oder Codex."
+        }
+        "Stop" => "Stopp",
+        "The open time starts from zero again; the bill keeps the times." => {
+            "Die offene Zeit fängt wieder bei null an; die Abrechnung behält die Zeiten."
+        }
+        "This week" => "Diese Woche",
+        "Total" => "Gesamt",
+        "Undo" => "Rückgängig",
+        "Write the times like 09:00 and the date like 2026-12-12." => {
+            "Schreib die Zeiten wie 09:00 und das Datum wie 2026-12-12."
+        }
+        "connected" => "verbunden",
+        "display" => "Display",
+        "exact" => "genau",
+        "more" => "weitere",
+        "recorded" => "erfasst",
+        "rounded up to" => "aufgerundet auf",
+        "times" => "Zeiten",
         _ => en,
     }
 }

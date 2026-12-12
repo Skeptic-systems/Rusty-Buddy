@@ -15,7 +15,7 @@ The reference behind the [README](../README.md): how the app reads your usage, w
 └────────────────────────────────┘
 ```
 
-- **Detection.** The app looks for an installed Claude Code (`~/.claude/.credentials.json`, `$CLAUDE_CONFIG_DIR`, or `claude` on `PATH`) and Codex (`~/.codex/auth.json`, `$CODEX_HOME`, or `codex` on `PATH`). There is nothing to configure.
+- **Detection.** The app looks for an installed Claude Code (`~/.claude/.credentials.json`, `$CLAUDE_CONFIG_DIR`, or `claude` on `PATH`) and Codex (`~/.codex/auth.json`, `$CODEX_HOME`, or `codex` on `PATH`). There is nothing to configure. The display and the tray menu only show the tools you are signed in to: if Codex is installed but you never ran `codex login`, only Claude shows up (and the other way round). If neither has a login, both are shown with *Not signed in*.
 - **Reading usage.** It reuses the logins those tools already have and asks the same usage endpoints the tools use for `/usage` and `/status`. It never sends a model request, so polling costs no tokens.
   - **Claude:** `api.anthropic.com/api/oauth/usage`. Claude Code renews its login only while it runs. If the token has expired, Rusty Buddy renews it the same way Claude Code does and writes it back to the same file. It re-reads the file first, so a renewal that Claude Code did in the meantime always wins.
   - **Codex:** `chatgpt.com/backend-api/wham/usage`. If that token has expired, the app asks the installed Codex CLI through `codex app-server`, which renews the login itself.
@@ -45,18 +45,31 @@ The reference behind the [README](../README.md): how the app reads your usage, w
 2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
 3. Close the window. The app keeps running in the tray. The tray menu shows your usage and costs at a glance; the display shows them in full.
 
-The settings window holds settings only: **Display** (connection, live view, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often), **Fuel** (your place, radius and petrol type) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
+The settings window holds settings only: **Display** (connection, live view, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often), **Fuel** (your place, radius and petrol type), **Time** (customers, times, bills, AI access) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
 
 **Live view:** under **Settings → Display → Live view**, the *Live bridge* switch shows what the display shows right now, updated as it changes. Click the picture to tap the display from your desk. The display only sends its picture while the settings window shows it (it renews the request every few seconds).
 
 On the display:
 - **Looking for the app:** until the app answers, the buddy looks left and right for it. A brand-new display that finds no app after a few seconds shows where to get it, as a link and a QR code. **OK, done!** goes back to searching. When the app answers, the buddy cheers *Found you!* and the dashboard appears.
 - **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. By default they show what is left of each limit; **Settings → Display → Gauges** switches them to what is used. Either way they turn green, yellow (from 60 % used) or red (from 85 % used) as the limit fills. The buddy shows how close you are to your limits: the light on its antenna is green when all is well, red and with a sweat drop near a limit, grey while it sleeps. It flashes when fresh data arrives, the buddy cheers when a limit resets and hops when you tap it.
-- **Apps:** the apps button (four squares) at the bottom right of each app shows all apps on the display: **Usage** and **Fuel**. Swiping up from the bottom edge works too. The display always starts in Usage. Tap an app to open it; the arrow button at the bottom (or a swipe down) goes back to the one you came from.
+- **Apps:** the apps button (four squares) at the bottom right of each app shows all apps on the display: **Usage**, **Fuel** and **Time**. Swiping up from the bottom edge works too. The display always starts in Usage. Tap an app to open it; the arrow button at the bottom (or a swipe down) goes back to the one you came from.
 - **Fuel:** fuel prices around your place (Germany only). Two tiles show the cheapest Super and Diesel price right now, each with a sketched curve of the last 24 hours; tap a tile to sort the stations by that fuel. The list shows each station's short name, distance and both prices, and the cheapest price is circled. The chart button at the bottom right opens the 24-hour trend with the time each price was lowest. Tap a station to see where it is: a sketch map is drawn in with a pen, showing your place, the station, the way between them and the roads, rivers and parks around, with a scale bar and both prices. Set it up under **Settings → Fuel**: type your address, pick it from the suggestions and choose a radius and E5 or E10. No account and no key are needed. Prices are the official ones of the Markttransparenzstelle für Kraftstoffe (MTS-K via Tankerkönig, CC BY 4.0), read from the free [TankPuls API](https://www.tankpuls.de/api.html) every five minutes (three requests: diesel, E5, E10). Address suggestions come from Photon (OpenStreetMap). Maps are drawn from [OpenFreeMap](https://openfreemap.org) vector tiles (© OpenStreetMap contributors), also free and without a key; the app keeps the tiles it used in its data folder.
+- **Time:** time tracking for your customers. The card on the left shows the chosen customer with its icon, today's time, the open (not yet billed) time and the last bill. Tap the big button in the middle to start; while it runs, a green ring fills once a minute around the stopwatch. Tap it again to stop; the recorded time floats up from the button. Tap the card to pick another customer; starting one stops the other. A green dot marks the running customer in the list and on the Time app in the launcher. The display only starts and stops: customers, billing and corrections live in the settings window.
 - **Detail view:** tap a card to see every limit window, including per-model weekly limits and the tool's API value over 30 days.
 - **Costs:** the **$** button at the bottom shows today, 7 and 30 days and a bar per day for the last two weeks.
 - **Refresh:** the ⟳ button at the bottom right reads the usage again immediately.
+
+### Time tracking
+
+**Settings → Time** holds the time sheet:
+- **Customers:** a name and one of 16 hand-drawn icons, the same ones the display shows. Each card shows the open time and today's time, with buttons to start or stop the timer and to bill.
+- **Bill:** a confirm shows the time rounded up as set under **Billing** (exact, 6, 15 or 30 minutes), and the recorded time. **Bill now** takes the customer's open times off the list and keeps them in the bill; the open time starts from zero. The bill text (every time and the total) is copied to the clipboard for your invoice. **Undo** puts the times back; **Copy** copies a bill again.
+- **Details** (the arrow on a card): the last 14 days as bars, the open times with their source (display, app or AI), deleting a time, adding a time afterwards (date, from, to, note; past midnight works), editing name, note and icon, archiving (hides the customer, keeps its bills) and deleting.
+- The tray menu shows the running timer and a **Stop timer** item.
+
+Everything lives in one file, `timesheet.json` (see [Files](#files)). The tray app, the settings window and the MCP server all write it under a lock, and the display follows changes within a second.
+
+**AI access (MCP).** `rusty-buddy --mcp` is an MCP server over stdio. Claude Code, Codex and other MCP clients can then read and run the time tracking: `time_status`, `time_list_customers`, `time_create_customer`, `time_update_customer`, `time_delete_customer`, `time_start`, `time_stop`, `time_list_entries`, `time_add_entry`, `time_update_entry`, `time_delete_entry`, `time_bill`, `time_undo_bill` and `time_list_bills`. `rusty_buddy_status` returns what the display shows: usage limits, costs and fuel prices. Under **Settings → Time → AI access**, **Connect** adds the server to Claude Code (`claude mcp add --scope user`) or to Codex (`~/.codex/config.toml`); start a new session afterwards. Times are written like `2026-12-12 09:30`, `09:30` (today), `12.12.2026 09:30` or RFC 3339. Ask, for example, *"How much time is open for Studio Nord?"* or *"Record 90 minutes for Bäckerei Krume this morning, menu export."*
 
 If taps land in the wrong place, turn on **Settings → Display → Touch debug**: the display shows a red dot where it senses your finger, with the coordinates, and the app writes every tap to its log.
 
@@ -102,6 +115,7 @@ While the repository is private, the updater needs `RUSTY_BUDDY_GITHUB_TOKEN` (a
 | What | Windows | Linux | macOS |
 |---|---|---|---|
 | Settings | `%APPDATA%\rusty-buddy\config\config.toml` | `~/.config/rusty-buddy/config.toml` | `~/Library/Application Support/rusty-buddy/config.toml` |
+| Time sheet | `%APPDATA%\rusty-buddy\config\timesheet.json` | `~/.config/rusty-buddy/timesheet.json` | `~/Library/Application Support/rusty-buddy/timesheet.json` |
 | Logs, status, price list cache | `%LOCALAPPDATA%\rusty-buddy\data\` | `~/.local/share/rusty-buddy/` | `~/Library/Application Support/rusty-buddy/` |
 
 Remove everything with `rusty-buddy --uninstall` (your settings file is kept).
@@ -123,5 +137,7 @@ Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port
 | PC → display | `{"t":"tap","x":…,"y":…}` | a click on the live view, as a tap on the display |
 | PC → display | `{"t":"map","id":…,"hx","hy","sx","sy","mpx","r":"…"}` or `{"t":"map","id":…,"err":…}` | the station map: your place and the station in pixels, metres per 100 px, and the lines (`r`: a kind digit per line, then 4 characters per point, lines separated by `.`) |
 | PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","left":true,"dbg":false}` | display settings (`left`: gauges show what is left instead of what is used; `dbg`: touch debug overlay, not stored on the display) |
+| PC → display | `{"t":"time","now":…,"tz":…,"c":[{"id","n","i","o","d","lb":[at,secs]}],"run":{"c","s"},"last":…}` | time tracking: up to 12 customers (`i` icon index into `time_icons.inc`, `o` open and `d` today's seconds without the running timer, `lb` the last bill), the running timer (`run`, or `null`) and the customer picked last |
+| display → PC | `{"t":"time","do":"start","c":…}` or `{"t":"time","do":"stop"}` | the big button was tapped; the app records it and sends `time` back |
 | display → PC | `{"t":"refresh"}` | the refresh button was tapped |
 | display → PC | `{"t":"touch","x":…,"y":…,"rx":…,"ry":…}` | finger down (only in touch debug mode) |

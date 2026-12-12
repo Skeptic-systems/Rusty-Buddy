@@ -79,6 +79,29 @@ struct FuelData {
   FuelSort sort = FuelSort::Petrol;  // list order, chosen on the display
 };
 
+// Time tracking, pushed by the app (`time` message). Seconds are finished times only;
+// the display adds the running timer itself, so its clock keeps counting between messages.
+constexpr int MAX_CUSTOMERS = 12;
+
+struct Customer {
+  char id[16];
+  char name[24];
+  uint8_t icon;       // index into time_icons.inc
+  int32_t open;       // not billed yet, seconds
+  int32_t today;      // recorded today (billed or not), seconds
+  int64_t bill_at;    // last bill, unix seconds (0 = none)
+  int32_t bill_secs;  // what that bill counted
+};
+
+struct TimeData {
+  bool received = false;  // the app sent time data at least once
+  int count = 0;
+  Customer c[MAX_CUSTOMERS];
+  char run_id[16] = {};   // customer whose timer runs, empty = none
+  int64_t run_start = 0;
+  char last[16] = {};     // the customer used last (shown when nothing runs)
+};
+
 struct AppState {
   int provider_count = 0;
   Provider providers[MAX_PROVIDERS];
@@ -93,6 +116,7 @@ struct AppState {
   bool show_left = true;      // gauges show what is left (true) or what is used
   CostData cost;
   FuelData fuel;
+  TimeData time;
 };
 
 extern AppState g_state;

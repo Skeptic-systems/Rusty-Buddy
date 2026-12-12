@@ -55,7 +55,23 @@ pub struct Config {
     pub providers: ProvidersConfig,
     pub display: DisplayConfig,
     pub fuel: FuelConfig,
+    pub time: TimeConfig,
     pub updates: UpdatesConfig,
+}
+
+/// The time tracking app: how bills are worked out. Customers and times live in
+/// `timesheet.json` (see timesheet.rs), not here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimeConfig {
+    /// Bills round the total up to this many minutes; 0 = exact.
+    pub rounding_min: u32,
+}
+
+impl Default for TimeConfig {
+    fn default() -> Self {
+        Self { rounding_min: 15 }
+    }
 }
 
 /// The fuel price app on the display (Germany only).
@@ -139,6 +155,7 @@ impl Default for Config {
             providers: ProvidersConfig::default(),
             display: DisplayConfig::default(),
             fuel: FuelConfig::default(),
+            time: TimeConfig::default(),
             updates: UpdatesConfig::default(),
         }
     }
@@ -207,6 +224,7 @@ impl Config {
         self.display.rotation &= 3;
         self.display.idle_timeout_secs = self.display.idle_timeout_secs.clamp(15, 3600);
         self.fuel.radius_km = if self.fuel.radius_km.is_finite() { self.fuel.radius_km.clamp(1.0, 25.0) } else { 5.0 };
+        self.time.rounding_min = self.time.rounding_min.min(60);
         self
     }
 

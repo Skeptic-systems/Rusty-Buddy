@@ -18,6 +18,7 @@
 - **Zero tokens.** The app reuses the logins your tools already have and asks the same usage endpoints that `/usage` and `/status` use. Polling never sends a model request.
 - **Costs.** It totals your local session logs and estimates what the same usage would cost through the API, per day and per model.
 - **Fuel prices.** You see the cheapest petrol and diesel near you (Germany), with a 24-hour trend. Tap a station and the display draws a sketch map of where it is. There is no account and no API key.
+- **Time tracking.** Pick a customer on the display and tap the big button to start and stop. Customers (with hand-drawn icons), corrections and billing live in the settings window. Claude Code and Codex can read and run it too, through the built-in MCP server.
 - **Live view.** The settings window can mirror the display in real time, and a click on the picture taps the display.
 - **Plays nice.** The display sleeps with your PC, the app updates itself, and the app flashes the firmware for you. No drivers are needed.
 
