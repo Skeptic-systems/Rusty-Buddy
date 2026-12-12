@@ -15,7 +15,7 @@ The reference behind the [README](../README.md): how the app reads your usage, w
 └────────────────────────────────┘
 ```
 
-- **Detection.** The app looks for an installed Claude Code (`~/.claude/.credentials.json`, `$CLAUDE_CONFIG_DIR`, or `claude` on `PATH`) and Codex (`~/.codex/auth.json`, `$CODEX_HOME`, or `codex` on `PATH`). There is nothing to configure.
+- **Detection.** The app looks for an installed Claude Code (`~/.claude/.credentials.json`, `$CLAUDE_CONFIG_DIR`, or `claude` on `PATH`) and Codex (`~/.codex/auth.json`, `$CODEX_HOME`, or `codex` on `PATH`). There is nothing to configure. The display and the tray menu only show the tools you are signed in to: if Codex is installed but you never ran `codex login`, only Claude shows up (and the other way round). If neither has a login, both are shown with *Not signed in*.
 - **Reading usage.** It reuses the logins those tools already have and asks the same usage endpoints the tools use for `/usage` and `/status`. It never sends a model request, so polling costs no tokens.
   - **Claude:** `api.anthropic.com/api/oauth/usage`. Claude Code renews its login only while it runs. If the token has expired, Rusty Buddy renews it the same way Claude Code does and writes it back to the same file. It re-reads the file first, so a renewal that Claude Code did in the meantime always wins.
   - **Codex:** `chatgpt.com/backend-api/wham/usage`. If that token has expired, the app asks the installed Codex CLI through `codex app-server`, which renews the login itself.

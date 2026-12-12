@@ -37,8 +37,10 @@ pub fn retry_after<B>(resp: &ureq::http::Response<B>) -> Option<u64> {
 pub enum FetchError {
     /// Provider asked us to slow down (HTTP 429), optionally saying for how long (seconds).
     RateLimited(Option<u64>),
-    /// Login missing or expired and not renewable here.
+    /// Login expired or rejected and not renewable here.
     Auth(String),
+    /// The tool is installed but nobody ever signed in to it on this PC.
+    NoLogin(String),
     Other(anyhow::Error),
 }
 
@@ -46,7 +48,7 @@ impl std::fmt::Display for FetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FetchError::RateLimited(_) => f.write_str("busy right now, trying again soon"),
-            FetchError::Auth(m) => f.write_str(m),
+            FetchError::Auth(m) | FetchError::NoLogin(m) => f.write_str(m),
             FetchError::Other(e) => write!(f, "{e:#}"),
         }
     }

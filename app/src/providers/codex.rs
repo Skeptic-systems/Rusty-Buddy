@@ -277,7 +277,7 @@ impl Provider for Codex {
                 usage.account = account;
                 Ok(usage)
             }
-            Err(e) if auth.is_none() => Err(FetchError::Auth(format!("No Codex login found ({e:#}). Run `codex login`."))),
+            Err(e) if auth.is_none() => Err(FetchError::NoLogin(format!("No Codex login found ({e:#}). Run `codex login`."))),
             Err(e) => Err(FetchError::Other(e.context("Codex login expired and the Codex CLI could not renew it"))),
         }
     }

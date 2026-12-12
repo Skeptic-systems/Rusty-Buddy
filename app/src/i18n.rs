@@ -28,6 +28,7 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         }
         // device-facing short errors
         "Login expired" => "Login abgelaufen",
+        "Not signed in" => "Nicht angemeldet",
         "Offline" => "Offline",
         "Error" => "Fehler",
         // settings window

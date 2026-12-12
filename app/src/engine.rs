@@ -664,7 +664,7 @@ impl Engine {
                         let server = Duration::from_secs(hint.unwrap_or(0));
                         grown.min(cap).max(server).clamp(Duration::from_secs(30), Duration::from_secs(1800))
                     }
-                    FetchError::Auth(_) => Duration::from_secs(300),
+                    FetchError::Auth(_) | FetchError::NoLogin(_) => Duration::from_secs(300),
                     FetchError::Other(_) => {
                         (Duration::from_secs(30) * 2u32.saturating_pow(s.failures)).min(interval)
                     }
@@ -690,6 +690,7 @@ impl Engine {
         let lang = self.lang();
         match e {
             FetchError::Auth(_) => tr(lang, "Login expired"),
+            FetchError::NoLogin(_) => tr(lang, "Not signed in"),
             // Keep showing the last numbers; with none yet, say why the card is empty.
             FetchError::RateLimited(_) if !have_usage => tr(lang, "Busy, retrying"),
             FetchError::RateLimited(_) => "",
@@ -704,14 +705,26 @@ impl Engine {
         }
     }
 
+    /// The tools the display and the tray menu show: the detected, enabled ones,
+    /// minus those installed but never signed in to (e.g. only Claude is used,
+    /// Codex just sits on the PATH). If no tool has a login, all are shown, so the
+    /// display says why it is empty.
+    fn shown_slots(&self) -> Vec<&Slot> {
+        let candidates: Vec<&Slot> = self.slots.iter().filter(|s| s.detected && self.enabled(s.id)).collect();
+        let no_login = |s: &Slot| s.usage.is_none() && matches!(s.error, Some(FetchError::NoLogin(_)));
+        if candidates.iter().all(|s| no_login(s)) {
+            return candidates;
+        }
+        candidates.into_iter().filter(|s| !no_login(s)).collect()
+    }
+
     fn device_state(&self) -> Value {
         let lang = self.lang();
         let latin1 = self.display_latin1();
         let now = providers::now_unix();
         let providers: Vec<Value> = self
-            .slots
-            .iter()
-            .filter(|s| s.detected && self.enabled(s.id))
+            .shown_slots()
+            .into_iter()
             .map(|s| {
                 let windows: Vec<Value> = s
                     .usage
@@ -1239,7 +1252,7 @@ impl Engine {
 
         let left = self.cfg.display.gauges == crate::config::Gauges::Left;
         let mut lines = Vec::new();
-        for s in self.slots.iter().filter(|s| s.detected && self.enabled(s.id)) {
+        for s in self.shown_slots() {
             let line = match &s.usage {
                 Some(u) => {
                     let parts: Vec<String> = u
