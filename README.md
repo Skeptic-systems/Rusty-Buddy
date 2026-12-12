@@ -3,7 +3,7 @@
 A little desk display that shows how much of your AI coding limits you have used: Claude Code and Codex, with their 5-hour and weekly windows and reset countdowns. A small Rust tray app on your PC reads the numbers and sends them over USB to an ESP32-S3 touch display.
 
 - **Hardware:** Freenove ESP32-S3 Display, 2.8" 240×320 IPS with capacitive touch (FNK0104B), connected over USB-C.
-- **Desktop:** Windows and Linux (macOS builds too, but is untested).
+- **Desktop:** Windows, Linux and macOS (Apple silicon). Every release is built and tested on all three; macOS has had the least real-world use.
 
 ## How it works
 
@@ -34,10 +34,11 @@ A little desk display that shows how much of your AI coding limits you have used
 - **Install, autostart, update.** Every release has these downloads:
   - Windows: the `.msi` installer, or the portable `.exe`. Run the `.exe` once from anywhere and it installs itself to `%LOCALAPPDATA%\Programs\Rusty Buddy` with a Start menu entry and an "Apps & features" entry.
   - Linux: a `.flatpak`, a `.deb` (Debian, Ubuntu, Mint), an `.rpm` (Fedora, openSUSE), or the plain binary, which installs itself to `~/.local/bin` with a `.desktop` file. The `.deb` and `.rpm` also install the USB permission rule for the display.
+  - macOS: the plain binary `rusty-buddy-macos-aarch64`. It is not signed, so clear the download flag once and start it from the Terminal: `xattr -d com.apple.quarantine rusty-buddy-macos-aarch64 && chmod +x rusty-buddy-macos-aarch64 && ./rusty-buddy-macos-aarch64`. It runs from where you put it, shows up in the menu bar (no Dock icon) and registers a LaunchAgent for autostart.
 
-  Autostart is turned on in every case. Every 6 hours the app checks GitHub Releases. When a new version is out it shows *Update available* in a notification, in the tray menu and in the settings window. The `.exe`, `.msi` and plain binary install it with one click, after checking its SHA-256. Flatpak, `.deb` and `.rpm` installs open the release page instead, so you update them with your package manager.
+  Autostart is turned on by default; **Settings → General → Autostart** turns it off. Every 6 hours the app checks GitHub Releases. When a new version is out it shows *Update available* in a notification, in the tray menu and in the settings window. The `.exe`, `.msi` and plain binary install it with one click, after checking its SHA-256. Flatpak, `.deb` and `.rpm` installs open the release page instead, so you update them with your package manager.
 - **Firmware.** The display firmware is built into the app. When you plug in an ESP32-S3 that does not run Rusty Buddy yet, the settings window opens by itself on first setup and offers **Set up display**: one click, through the chip's own USB. You don't need the Arduino IDE, PlatformIO or the BOOT button. Newer firmware that comes with an app update is installed automatically.
-- **Drivers.** None needed. The ESP32-S3 talks through its built-in USB serial port (USB CDC), which Windows 10/11 (`usbser.sys`) and Linux (`cdc_acm`) support out of the box. On Linux the only extra step is permission to open the port; the app handles that (see below).
+- **Drivers.** None needed. The ESP32-S3 talks through its built-in USB serial port (USB CDC), which Windows 10/11 (`usbser.sys`), Linux (`cdc_acm`) and macOS support out of the box. On Linux the only extra step is permission to open the port; the app handles that (see below).
 - **Language.** Everything is English by default. The settings window has German as an option; the display follows the app.
 - **Look.** The settings window follows the system's light or dark mode and starts dark when the system does not say. **General → Appearance** fixes it to light or dark.
 
@@ -51,7 +52,7 @@ The settings window holds settings only: **Display** (connection, brightness, or
 
 On the display:
 - **Looking for the app:** until the app answers, the buddy looks left and right for it. A brand-new display that finds no app after a few seconds shows where to get it, as a link and a QR code. **OK, done!** goes back to searching. When the app answers, the buddy cheers *Found you!* and the dashboard appears.
-- **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. Both turn green, yellow (from 60 %) or red (from 85 %) as the limit fills. The buddy's face shows how close you are to your limits.
+- **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. By default they show what is left of each limit; **Settings → Display → Gauges** switches them to what is used. Either way they turn green, yellow (from 60 % used) or red (from 85 % used) as the limit fills. The buddy shows how close you are to your limits: the light on its antenna is green when all is well, red and with a sweat drop near a limit, grey while it sleeps. It flashes when fresh data arrives, the buddy cheers when a limit resets and hops when you tap it.
 - **Apps:** swipe up from the bottom edge to see all apps on the display. The usage tracker is the first one, and the display always starts in it. Swipe down or tap it to go back.
 - **Detail view:** tap a card to see every limit window, including per-model weekly limits and the tool's API value over 30 days.
 - **Costs:** the **$** button at the bottom shows today, 7 and 30 days and a bar per day for the last two weeks.
@@ -98,10 +99,10 @@ While the repository is private, the updater needs `RUSTY_BUDDY_GITHUB_TOKEN` (a
 
 ## Files
 
-| What | Windows | Linux |
-|---|---|---|
-| Settings | `%APPDATA%\rusty-buddy\config\config.toml` | `~/.config/rusty-buddy/config.toml` |
-| Logs, status, price list cache | `%LOCALAPPDATA%\rusty-buddy\data\` | `~/.local/share/rusty-buddy/` |
+| What | Windows | Linux | macOS |
+|---|---|---|---|
+| Settings | `%APPDATA%\rusty-buddy\config\config.toml` | `~/.config/rusty-buddy/config.toml` | `~/Library/Application Support/rusty-buddy/config.toml` |
+| Logs, status, price list cache | `%LOCALAPPDATA%\rusty-buddy\data\` | `~/.local/share/rusty-buddy/` | `~/Library/Application Support/rusty-buddy/` |
 
 Remove everything with `rusty-buddy --uninstall` (your settings file is kept).
 
@@ -115,6 +116,6 @@ Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port
 | PC → display | `{"t":"state","now":…,"tz":…,"providers":[{"id","name","plan","color","ok","err","upd","c30","win":[{"l","u","r"}]}],"cost":{"t","w","m","x":[…],"s":[{"n","c","v":[…],"m"}]}}` | usage snapshot; `cost` amounts are in cents, `v` holds the last 14 days |
 | PC → display | `{"t":"ping","now":…,"tz":…}` | heartbeat, every 20 s |
 | PC → display | `{"t":"power","on":false}` | backlight off/on |
-| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","dbg":false}` | display settings (`dbg`: touch debug overlay, not stored on the display) |
+| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","left":true,"dbg":false}` | display settings (`left`: gauges show what is left instead of what is used; `dbg`: touch debug overlay, not stored on the display) |
 | display → PC | `{"t":"refresh"}` | the refresh button was tapped |
 | display → PC | `{"t":"touch","x":…,"y":…,"rx":…,"ry":…}` | finger down (only in touch debug mode) |

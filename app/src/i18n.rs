@@ -50,7 +50,6 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Display is off" => "Display ist aus",
         "Turn on" => "Einschalten",
         "Turn off" => "Ausschalten",
-        "Start with the system" => "Mit dem System starten",
         "Language" => "Sprache",
         "Automatic" => "Automatisch",
         "Check usage every" => "Nutzung abfragen alle",
@@ -136,6 +135,18 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Touch debug" => "Touch-Debug",
         "Updates" => "Updates",
         "flipped" => "gedreht",
+        "Gauges" => "Anzeigen",
+        "Gauges show" => "Anzeigen zeigen",
+        "What's left" => "Was übrig ist",
+        "What's used" => "Was verbraucht ist",
+        "Full when a limit is fresh, empty when nothing is left." => "Voll, wenn ein Limit frisch ist, leer, wenn nichts mehr übrig ist.",
+        "Empty when a limit is fresh, full when it is used up." => "Leer, wenn ein Limit frisch ist, voll, wenn es aufgebraucht ist.",
+        "left" => "übrig",
+        "Autostart" => "Autostart",
+        "Start Rusty Buddy automatically" => "Rusty Buddy automatisch starten",
+        "Starts with your computer, so the display shows your limits right away." => {
+            "Startet mit deinem Computer, damit das Display deine Limits gleich anzeigt."
+        }
         _ => en,
     }
 }

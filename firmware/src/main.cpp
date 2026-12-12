@@ -6,7 +6,8 @@
 //     {"t":"state","now":..,"tz":..,"providers":[..],"cost":{..}} usage snapshot (also a heartbeat)
 //     {"t":"ping","now":..,"tz":..}                  heartbeat
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
-//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","dbg":true}
+//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","left":true,"dbg":true}
+//                                                    left: gauges show what is left (else what is used)
 //                                                    dbg: touch debug overlay (not persisted)
 //   device -> host
 //     {"t":"hello","fw":"rusty-buddy","ver":"x.y.z","proto":1,...}
@@ -151,6 +152,7 @@ static void send_hello() {
   doc["bri"] = cfg_brightness;
   doc["timeout"] = cfg_timeout_s;
   doc["lang"] = g_state.lang == Lang::De ? "de" : "en";
+  doc["left"] = g_state.show_left;
   doc["dbg"] = cfg_touch_debug;
   send_json(doc);
 }
@@ -261,6 +263,11 @@ static void apply_cfg(JsonDocument& doc) {
     }
   }
   if (doc["dbg"].is<bool>()) cfg_touch_debug = doc["dbg"].as<bool>();
+  if (doc["left"].is<bool>() && doc["left"].as<bool>() != g_state.show_left) {
+    g_state.show_left = doc["left"].as<bool>();
+    prefs.putBool("left", g_state.show_left);
+    if (g_state.have_data) ui_on_state();
+  }
   if (doc["lang"].is<const char*>()) {
     Lang l = strcmp(doc["lang"].as<const char*>(), "de") == 0 ? Lang::De : Lang::En;
     if (l != g_state.lang) {
@@ -433,6 +440,7 @@ void setup() {
   cfg_timeout_s = prefs.getUInt("timeout", cfg_timeout_s);
   cfg_rotation = prefs.getUChar("rot", cfg_rotation) & 3;
   g_state.lang = (Lang)prefs.getUChar("lang", (uint8_t)Lang::En);
+  g_state.show_left = prefs.getBool("left", true);
   paired = prefs.getBool("paired", false);
 
   tft.init();

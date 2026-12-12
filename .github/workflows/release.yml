@@ -4,6 +4,7 @@
 #   version  writes the version into app/Cargo.toml and pushes that commit (no tag yet)
 #   build    builds the desktop app (firmware image from firmware/dist is embedded)
 #            Windows: .exe + .msi   Linux: binary, .deb, .rpm (x86_64 and aarch64)
+#            macOS: binary (Apple silicon)
 #   flatpak  wraps the Linux x86_64 binary in a .flatpak bundle
 #   publish  creates the tag and the release in one step, marked as latest, with the
 #            commits since the previous release as notes
@@ -84,6 +85,7 @@ jobs:
           - { os: windows-latest, name: windows-x86_64, bin: rusty-buddy.exe, ext: .exe }
           - { os: ubuntu-22.04, name: linux-x86_64, bin: rusty-buddy, ext: '' }
           - { os: ubuntu-22.04-arm, name: linux-aarch64, bin: rusty-buddy, ext: '' }
+          - { os: macos-latest, name: macos-aarch64, bin: rusty-buddy, ext: '' }
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.version.outputs.version }}

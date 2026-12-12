@@ -12,6 +12,7 @@
 
 #include <Arduino.h>
 #include <ctype.h>
+#include <math.h>
 
 #include "fonts/fonts.h"
 #include "state.h"
@@ -80,6 +81,7 @@ enum Str {
   S_NOW,
   S_APPS,
   S_APP_TRACKER,
+  S_LEFT,
   S_COUNT
 };
 
@@ -110,9 +112,9 @@ static const char* const STR_EN[S_COUNT] = {
     "Looking for the app",
     "Make sure Rusty Buddy is running on your computer.",
     "Get the app",
-    "Hi, I'm Rusty Buddy!",
-    "Install the Rusty Buddy app on your computer. Scan the code or visit:",
-    "OK, done!",
+    "Get the app",
+    "Scan or visit:",
+    "Done",
     "Found you!",
     "Getting your usage...",
     "Costs",
@@ -125,6 +127,7 @@ static const char* const STR_EN[S_COUNT] = {
     "now",
     "Apps",
     "Usage",
+    "left",
 };
 
 static const char* const STR_DE[S_COUNT] = {
@@ -154,9 +157,9 @@ static const char* const STR_DE[S_COUNT] = {
     "Suche die App",
     "Stell sicher, dass Rusty Buddy auf deinem Computer läuft.",
     "App holen",
-    "Hi, ich bin Rusty Buddy!",
-    "Installiere die Rusty-Buddy-App auf deinem Computer. Scanne den Code oder besuche:",
-    "OK, erledigt!",
+    "Hol dir die App",
+    "Scannen oder öffnen:",
+    "Fertig",
     "Gefunden!",
     "Hole deine Nutzung...",
     "Kosten",
@@ -169,6 +172,7 @@ static const char* const STR_DE[S_COUNT] = {
     "jetzt",
     "Apps",
     "Nutzung",
+    "übrig",
 };
 
 static const char* tr(Str s) {
@@ -244,6 +248,15 @@ static uint32_t level_color(int used) {
   return pal::GREEN;
 }
 
+// What a gauge or bar shows for a window that is `used` percent full: the part that
+// is left (default) or the part that is used, as the app is set. Colours always follow
+// how full the limit is.
+static int shown_value(int used) {
+  if (used < 0) return -1;
+  used = min(used, 100);
+  return g_state.show_left ? 100 - used : used;
+}
+
 // --------------------------------------------------------------- drawing ---
 // Gauges run clockwise over 270 degrees, from bottom left (135) to bottom right (45).
 static constexpr int GAUGE_START = 135;
@@ -314,23 +327,25 @@ static void gauge_draw_cb(lv_event_t* e) {
   const int32_t r = lv_area_get_width(&box_a) / 2 - 4;  // outer edge; room for the halo
   const int32_t mid = r - w / 2;
   const int used = (int)(intptr_t)lv_obj_get_user_data(obj);  // < 0: unknown
+  const int shown = shown_value(used);
 
-  // zone track
-  const int zones[4] = {0, LEVEL_WARN, LEVEL_HIGH, 100};
+  // zone track; when it shows what is left, red sits at the empty end
+  const bool left = g_state.show_left;
+  const int zones[4] = {0, left ? 100 - LEVEL_HIGH : LEVEL_WARN, left ? 100 - LEVEL_WARN : LEVEL_HIGH, 100};
   for (int z = 0; z < 3; z++) {
-    draw_arc(layer, c, r, w, gauge_angle(zones[z]), gauge_angle(zones[z + 1]), level_color(zones[z]), LV_OPA_30,
-             false);
+    const uint32_t zc = left ? level_color(100 - zones[z + 1]) : level_color(zones[z]);
+    draw_arc(layer, c, r, w, gauge_angle(zones[z]), gauge_angle(zones[z + 1]), zc, LV_OPA_30, false);
   }
   // notches across the empty track
   for (int t = 10; t < 100; t += 10) {
-    if (used >= 0 && t <= used + 3) continue;
+    if (shown >= 0 && t <= shown + 3) continue;
     int32_t a = gauge_angle(t);
     draw_line(layer, polar(c, r + 1, a), polar(c, r - w - 1, a), 2, pal::CARD, LV_OPA_COVER);
   }
   if (used < 0) return;
 
   const uint32_t col = level_color(used);
-  const int32_t end = gauge_angle(min(used, 100));
+  const int32_t end = gauge_angle(shown);
   draw_arc(layer, c, r, w, GAUGE_START, max<int32_t>(end, GAUGE_START + 2), col, LV_OPA_COVER, true);
   // light edge along the outside, like the bright caps on the cost bars
   draw_arc(layer, c, r, 2, GAUGE_START + 3, end - 2, lv_color_to_u32(lv_color_lighten(C(col), LV_OPA_40)) & 0xFFFFFF,
@@ -564,109 +579,301 @@ static void fmt_money(int32_t cents, char* out, size_t n) {
 }
 
 // ------------------------------------------------------------------ buddy ---
-enum class Mood { Happy, Neutral, Worried, Sleepy };
+// A little helper robot, drawn in one go so it can move smoothly: outlined head,
+// ear bolts, an antenna whose light shows the mood, shiny eyes. Same design as the
+// face in the desktop app. One timer (buddy_tick_cb) drives all idle motion.
+enum class Mood { Happy, Excited, Neutral, Worried, Sleepy };
+
+namespace bpal {
+constexpr uint32_t PEACH_WARM = 0xF0A27E;
+constexpr uint32_t PEACH_DEEP = 0xD98E66;
+constexpr uint32_t PEACH_LIGHT = 0xFFDDC2;
+constexpr uint32_t BLUSH = 0xE98A7A;
+constexpr uint32_t TONGUE = 0xE8737A;
+constexpr uint32_t MINT = 0x8CE0A6;
+constexpr uint32_t SUN = 0xFFD26A;
+constexpr uint32_t SLATE = 0x8E939C;
+constexpr uint32_t DROP = 0x8FD3FF;
+}  // namespace bpal
 
 struct Buddy {
-  lv_obj_t* face;
-  lv_obj_t* eye_l;
-  lv_obj_t* eye_r;
-  lv_obj_t* blush_l;
-  lv_obj_t* blush_r;
-  lv_obj_t* smile;  // arc
-  lv_obj_t* flat;   // straight mouth
-  Mood mood;
-  int size;
-  int look;     // horizontal gaze offset in px
-  bool closed;  // mid-blink
+  lv_obj_t* face = nullptr;
+  lv_obj_t* screen = nullptr;  // only animated while this screen is shown
+  Mood mood = Mood::Sleepy;
+  int size = 32;
+  int look = 0;      // gaze, -100 (left) ..= 100 (right)
+  bool closed = false;  // mid-blink
+  uint32_t t = 0;    // animation clock in ms
+  int hop = 0;       // px, negative = up
+  int breath = 0;    // px
+  int wiggle = 0;    // antenna spring, 0..100, decays
+  int ping = 0;      // antenna light flash, 0..255, decays
+  uint32_t excited_until = 0;  // lv_tick time; shows the excited face until then
 };
 
 static Buddy g_buddy;
 static Buddy g_search_buddy;
 
+static Mood buddy_shown_mood(const Buddy& b) {
+  if (b.excited_until && (int32_t)(b.excited_until - lv_tick_get()) > 0) return Mood::Excited;
+  return b.mood;
+}
+
+static void draw_box(lv_layer_t* layer, const lv_area_t& a, int32_t radius, uint32_t bg, lv_opa_t bg_opa,
+                     int32_t border, uint32_t border_color) {
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.radius = radius;
+  d.bg_color = C(bg);
+  d.bg_opa = bg_opa;
+  if (border > 0) {
+    d.border_width = border;
+    d.border_color = C(border_color);
+    d.border_opa = LV_OPA_COVER;
+  }
+  lv_draw_rect(layer, &d, &a);
+}
+
+static lv_area_t area_at(float cx, float cy, float w, float h) {
+  return {(int32_t)lroundf(cx - w / 2), (int32_t)lroundf(cy - h / 2), (int32_t)lroundf(cx + w / 2) - 1,
+          (int32_t)lroundf(cy + h / 2) - 1};
+}
+
+static lv_point_t pt(float x, float y) { return {(int32_t)lroundf(x), (int32_t)lroundf(y)}; }
+
+static void buddy_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  const Buddy* b = (const Buddy*)lv_event_get_user_data(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  const float s = (float)lv_area_get_width(&a);
+  const float ox = a.x1, oy = a.y1;
+  const Mood mood = buddy_shown_mood(*b);
+  const bool big = s >= 48;
+  const int32_t line = max<int32_t>(1, lroundf(s * 0.032f));
+  const float t = (float)b->t;
+
+  // Head sits a little low so the antenna fits above it.
+  const float cx = ox + s * 0.5f, cy = oy + s * 0.6f;
+  const float w = s * 0.8f, h = s * 0.66f;
+  const lv_area_t head = area_at(cx, cy, w, h);
+
+  // antenna: follows the gaze, sways a little, springs after a hop or a tap
+  const float sway = b->look / 100.0f * 0.35f + sinf(t * 0.0026f) * 0.06f +
+                     b->wiggle / 100.0f * 0.55f * sinf(t * 0.022f);
+  const float bx = cx, by = head.y1 + line;
+  const float len = s * 0.19f;
+  const lv_point_t tip = pt(bx + sinf(sway) * len, by - cosf(sway) * len);
+  // An outlined stem: plain cocoa would vanish on the dark background.
+  draw_line(layer, pt(bx, by), tip, line + 2, pal::COCOA, LV_OPA_COVER);
+  draw_line(layer, pt(bx, by), tip, line, bpal::PEACH_DEEP, LV_OPA_COVER);
+  uint32_t bulb = bpal::PEACH_LIGHT;
+  switch (mood) {
+    case Mood::Happy: bulb = bpal::MINT; break;
+    case Mood::Excited: bulb = bpal::SUN; break;
+    case Mood::Worried: bulb = pal::RED; break;
+    case Mood::Sleepy: bulb = bpal::SLATE; break;
+    default: break;
+  }
+  const int32_t br = max<int32_t>(2, lroundf(s * 0.055f));
+  int glow = b->ping;
+  if (mood == Mood::Happy) glow = max(glow, 50);
+  if (mood == Mood::Excited) glow = max(glow, 90 + (int)(40 * sinf(t * 0.012f)));
+  if (mood == Mood::Worried) glow = max(glow, 40 + (int)(40 * sinf(t * 0.008f)));
+  if (glow > 0) draw_disc(layer, tip, br * 2, bulb, (lv_opa_t)min(glow, 200));
+  draw_disc(layer, tip, br + line, pal::COCOA, LV_OPA_COVER);
+  lv_opa_t bulb_opa = LV_OPA_COVER;
+  if (mood == Mood::Sleepy) bulb_opa = (lv_opa_t)(150 + 60 * sinf(t * 0.0015f));
+  draw_disc(layer, tip, br, bulb, bulb_opa);
+
+  // ear bolts
+  for (int side = -1; side <= 1; side += 2) {
+    lv_area_t ear = area_at(cx + side * w * 0.5f, cy + s * 0.02f, s * 0.1f, s * 0.21f);
+    draw_box(layer, ear, lroundf(s * 0.04f), bpal::PEACH_DEEP, LV_OPA_COVER, line, pal::COCOA);
+  }
+
+  // head with an outline, a shade along the chin and a glossy highlight
+  const uint32_t skin = mood == Mood::Worried ? bpal::PEACH_WARM : pal::PEACH;
+  draw_box(layer, head, lroundf(s * 0.21f), skin, LV_OPA_COVER, line, pal::COCOA);
+  if (big) {
+    lv_area_t shade = {head.x1 + (int32_t)(w * 0.14f), head.y2 - (int32_t)(h * 0.15f), head.x2 - (int32_t)(w * 0.14f),
+                       head.y2 - (int32_t)(h * 0.07f)};
+    draw_box(layer, shade, lroundf(s * 0.04f), bpal::PEACH_DEEP, 80, 0, 0);
+    draw_box(layer, area_at(head.x1 + w * 0.27f, head.y1 + h * 0.15f, w * 0.26f, h * 0.1f), LV_RADIUS_CIRCLE,
+             0xFFFFFF, 70, 0, 0);
+    draw_disc(layer, pt(head.x1 + w * 0.47f, head.y1 + h * 0.13f), max<int32_t>(1, lroundf(s * 0.018f)), 0xFFFFFF, 80);
+  }
+
+  // eyes
+  const float ew = s * 0.12f;
+  const float open_h = mood == Mood::Excited ? s * 0.19f : s * 0.17f;
+  const float gaze = b->look / 100.0f * w * 0.08f;
+  const float ey = cy - h * 0.08f;
+  for (int side = -1; side <= 1; side += 2) {
+    const float ex = cx + side * w * 0.2f + gaze;
+    if (mood == Mood::Sleepy) {
+      // closed, curved like a resting smile
+      draw_arc(layer, pt(ex, ey - ew * 0.35f), lroundf(ew * 0.6f), line, 25, 155, pal::COCOA, LV_OPA_COVER, true);
+      continue;
+    }
+    const float eh = b->closed ? max(s * 0.03f, 2.0f) : open_h;
+    draw_box(layer, area_at(ex, ey, ew, eh), LV_RADIUS_CIRCLE, pal::COCOA, LV_OPA_COVER, 0, 0);
+    if (!b->closed) {
+      draw_disc(layer, pt(ex + ew * 0.16f, ey - eh * 0.22f), max<int32_t>(1, lroundf(ew * 0.24f)), 0xFFFFFF, 235);
+      if (big) draw_disc(layer, pt(ex - ew * 0.14f, ey + eh * 0.22f), lroundf(ew * 0.11f), 0xFFFFFF, 150);
+    }
+    if (mood == Mood::Worried) {
+      // brows tilted up towards the middle
+      const float y = ey - open_h * 0.78f;
+      draw_line(layer, pt(ex - side * ew * 0.7f, y - s * 0.035f), pt(ex + side * ew * 0.6f, y), line, pal::COCOA,
+                LV_OPA_COVER);
+    }
+  }
+
+  // blush
+  if (mood != Mood::Worried) {
+    for (int side = -1; side <= 1; side += 2) {
+      draw_box(layer, area_at(cx + side * w * 0.33f, cy + h * 0.1f, s * 0.14f, s * 0.08f), LV_RADIUS_CIRCLE,
+               bpal::BLUSH, mood == Mood::Sleepy ? 90 : 150, 0, 0);
+    }
+  }
+
+  // mouth
+  const float m = cy + h * 0.2f;
+  const int32_t mw = max<int32_t>(1, lroundf(s * 0.04f));
+  switch (mood) {
+    case Mood::Happy:
+      draw_arc(layer, pt(cx, m - s * 0.07f), lroundf(s * 0.09f), mw, 30, 150, pal::COCOA, LV_OPA_COVER, true);
+      break;
+    case Mood::Excited: {
+      const int32_t r = lroundf(s * 0.1f);
+      draw_arc(layer, pt(cx, m - s * 0.035f), r, r, 0, 180, pal::COCOA, LV_OPA_COVER, false);
+      if (big) draw_box(layer, area_at(cx, m + s * 0.03f, s * 0.1f, s * 0.045f), LV_RADIUS_CIRCLE, bpal::TONGUE,
+                        LV_OPA_COVER, 0, 0);
+      break;
+    }
+    case Mood::Worried: {
+      lv_point_t prev = pt(cx - s * 0.08f, m);
+      for (int i = 1; i <= 8; i++) {
+        float f = i / 8.0f;
+        lv_point_t p = pt(cx - s * 0.08f + f * s * 0.16f, m + sinf(f * 6.2832f) * s * 0.015f);
+        draw_line(layer, prev, p, mw, pal::COCOA, LV_OPA_COVER);
+        prev = p;
+      }
+      // a sweat drop slides down the temple
+      const float k = fmodf(t / 1700.0f, 1.0f);
+      const lv_point_t d = pt(head.x2 - w * 0.04f, head.y1 + h * (0.12f + 0.3f * k));
+      const lv_opa_t o = (lv_opa_t)(220 * (1.0f - k));
+      const int32_t dr = max<int32_t>(2, lroundf(s * 0.04f));
+      draw_line(layer, {d.x, d.y - dr * 2}, d, max<int32_t>(1, dr / 2), bpal::DROP, o);
+      draw_disc(layer, d, dr, bpal::DROP, o);
+      break;
+    }
+    case Mood::Neutral:
+      draw_line(layer, pt(cx - s * 0.07f, m), pt(cx + s * 0.07f, m), mw, pal::COCOA, LV_OPA_COVER);
+      break;
+    case Mood::Sleepy: {
+      draw_arc(layer, pt(cx, m), max<int32_t>(2, lroundf(s * 0.03f)), mw, 0, 359, pal::COCOA, LV_OPA_COVER, false);
+      // "z" letters float up and fade
+      const lv_font_t* font = big ? &rb_font_16 : &rb_font_12;
+      for (int i = 0; i < 2; i++) {
+        const float k = fmodf(t / 2200.0f + i * 0.5f, 1.0f);
+        lv_draw_label_dsc_t l;
+        lv_draw_label_dsc_init(&l);
+        l.font = font;
+        l.color = C(bpal::SLATE);
+        l.opa = (lv_opa_t)(230 * (k < 0.2f ? k / 0.2f : 1.0f - (k - 0.2f) / 0.8f));
+        l.text = "z";
+        const float zx = head.x2 - s * 0.16f + k * s * 0.1f;
+        const float zy = head.y1 - s * 0.02f - k * s * 0.2f;
+        lv_area_t za = {(int32_t)zx, (int32_t)zy - font->line_height, (int32_t)zx + font->line_height,
+                        (int32_t)zy};
+        lv_draw_label(layer, &l, &za);
+      }
+      break;
+    }
+  }
+}
+
 static void buddy_eyes(Buddy& b, bool closed) {
   b.closed = closed;
-  int ew = b.size / 8;
-  int eh = closed || b.mood == Mood::Sleepy ? 2 : b.size / 4;
-  lv_obj_set_size(b.eye_l, ew, eh);
-  lv_obj_set_size(b.eye_r, ew, eh);
-  lv_obj_align(b.eye_l, LV_ALIGN_CENTER, -b.size / 5 + b.look, -b.size / 10);
-  lv_obj_align(b.eye_r, LV_ALIGN_CENTER, b.size / 5 + b.look, -b.size / 10);
+  if (b.face) lv_obj_invalidate(b.face);
 }
 
 // Animation callbacks: `v` is -100..100 for the gaze, pixels for the hop.
-static void look_anim_cb(void* var, int32_t v) {
+static void look_anim_cb(void* var, int32_t v) { ((Buddy*)var)->look = v; }
+
+static void hop_anim_cb(void* var, int32_t v) {
   Buddy* b = (Buddy*)var;
-  b->look = v * b->size / 1000;
-  buddy_eyes(*b, b->closed);
+  b->hop = v;
+  lv_obj_set_style_translate_y(b->face, b->hop + b->breath, 0);
 }
 
-static void hop_anim_cb(void* var, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)var, v, 0); }
+static void buddy_hop(Buddy& b, int height, int times) {
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, &b);
+  lv_anim_set_exec_cb(&a, hop_anim_cb);
+  lv_anim_set_values(&a, 0, -height);
+  lv_anim_set_duration(&a, 200);
+  lv_anim_set_playback_duration(&a, 220);
+  lv_anim_set_repeat_count(&a, times);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+  b.wiggle = 100;
+}
 
 static void buddy_set_mood(Buddy& b, Mood m) {
+  if (b.mood != m && b.face) b.wiggle = max(b.wiggle, 70);  // a little "boing" when the mood changes
   b.mood = m;
-  buddy_eyes(b, false);
-  bool arc_mouth = m == Mood::Happy || m == Mood::Worried;
-  if (arc_mouth) {
-    lv_obj_remove_flag(b.smile, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(b.flat, LV_OBJ_FLAG_HIDDEN);
-    if (m == Mood::Happy) {
-      lv_arc_set_bg_angles(b.smile, 20, 160);  // bottom half: smile
-      lv_obj_align(b.smile, LV_ALIGN_CENTER, 0, b.size / 16);
-    } else {
-      lv_arc_set_bg_angles(b.smile, 200, 340);  // top half: frown
-      lv_obj_align(b.smile, LV_ALIGN_CENTER, 0, b.size / 4);
-    }
-  } else {
-    lv_obj_add_flag(b.smile, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(b.flat, LV_OBJ_FLAG_HIDDEN);
+  b.closed = false;
+  if (b.face) lv_obj_invalidate(b.face);
+}
+
+// Tapping the buddy makes it happy for a moment.
+static void buddy_poke(Buddy& b) {
+  b.excited_until = lv_tick_get() + 1600;
+  b.ping = 255;
+  buddy_hop(b, max(3, b.size / 8), 1);
+}
+
+static void buddy_tick(Buddy& b, uint32_t dt) {
+  if (!b.face) return;
+  b.t += dt;
+  if (b.wiggle > 0) b.wiggle = max(0, b.wiggle - 3);
+  if (b.ping > 0) b.ping = max(0, b.ping - 12);
+  if (b.excited_until && (int32_t)(b.excited_until - lv_tick_get()) <= 0) b.excited_until = 0;
+  // breathing: slow and deep when asleep, light otherwise
+  const bool asleep = buddy_shown_mood(b) == Mood::Sleepy;
+  const float period = asleep ? 3600.0f : 2400.0f;
+  const int breath = lroundf(sinf(b.t * 6.2832f / period) * (b.size >= 48 ? 2.0f : 1.0f));
+  if (breath != b.breath) {
+    b.breath = breath;
+    lv_obj_set_style_translate_y(b.face, b.hop + b.breath, 0);
   }
-  lv_obj_set_style_bg_color(b.face, C(m == Mood::Worried ? 0xF0A27E : pal::PEACH), 0);
-  lv_opa_t blush = m == Mood::Sleepy ? LV_OPA_TRANSP : LV_OPA_60;
-  lv_obj_set_style_bg_opa(b.blush_l, blush, 0);
-  lv_obj_set_style_bg_opa(b.blush_r, blush, 0);
+  if (lv_screen_active() == b.screen) lv_obj_invalidate(b.face);
 }
 
 static void buddy_create(Buddy& b, lv_obj_t* parent, int size) {
   b.size = size;
-  b.look = 0;
-  b.closed = false;
   b.face = box(parent);
+  b.screen = lv_obj_get_screen(parent);
   lv_obj_set_size(b.face, size, size);
-  lv_obj_set_style_radius(b.face, size * 3 / 10, 0);
-  lv_obj_set_style_bg_opa(b.face, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(b.face, C(pal::PEACH), 0);
-
-  b.eye_l = box(b.face);
-  b.eye_r = box(b.face);
-  for (lv_obj_t* e : {b.eye_l, b.eye_r}) {
-    lv_obj_set_style_bg_opa(e, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(e, C(pal::COCOA), 0);
-    lv_obj_set_style_radius(e, LV_RADIUS_CIRCLE, 0);
+  lv_obj_add_event_cb(b.face, buddy_draw_cb, LV_EVENT_DRAW_MAIN, &b);
+  // The "z" and the glow reach a little past the box.
+  lv_obj_add_event_cb(
+      b.face, [](lv_event_t* e) { lv_event_set_ext_draw_size(e, 4); }, LV_EVENT_REFR_EXT_DRAW_SIZE, nullptr);
+  lv_obj_refresh_ext_draw_size(b.face);
+  static lv_timer_t* ticker = nullptr;
+  if (!ticker) {
+    ticker = lv_timer_create(
+        [](lv_timer_t*) {
+          buddy_tick(g_buddy, 40);
+          buddy_tick(g_search_buddy, 40);
+        },
+        40, nullptr);
   }
-
-  b.blush_l = dot(b.face, size / 6, 0xE98A7A);
-  b.blush_r = dot(b.face, size / 6, 0xE98A7A);
-  lv_obj_align(b.blush_l, LV_ALIGN_CENTER, -size * 3 / 10, size / 8);
-  lv_obj_align(b.blush_r, LV_ALIGN_CENTER, size * 3 / 10, size / 8);
-
-  b.smile = lv_arc_create(b.face);
-  lv_obj_remove_style(b.smile, nullptr, LV_PART_KNOB);
-  lv_obj_remove_style(b.smile, nullptr, LV_PART_INDICATOR);
-  lv_obj_remove_flag(b.smile, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_size(b.smile, size * 2 / 5, size * 2 / 5);
-  lv_obj_set_style_arc_width(b.smile, size > 40 ? 3 : 2, LV_PART_MAIN);
-  lv_obj_set_style_arc_color(b.smile, C(pal::COCOA), LV_PART_MAIN);
-  lv_obj_set_style_arc_rounded(b.smile, true, LV_PART_MAIN);
-  lv_obj_set_style_pad_all(b.smile, 0, 0);
-
-  b.flat = box(b.face);
-  lv_obj_set_size(b.flat, size / 4, 2);
-  lv_obj_set_style_bg_opa(b.flat, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(b.flat, C(pal::COCOA), 0);
-  lv_obj_set_style_radius(b.flat, 1, 0);
-  lv_obj_align(b.flat, LV_ALIGN_CENTER, 0, size / 5);
-
-  buddy_set_mood(b, Mood::Sleepy);
 }
 
 static void blink_end_cb(lv_timer_t* t) {
@@ -801,6 +1008,8 @@ static void build_card(Card& c, lv_obj_t* parent, int index, int count) {
   c.pct = label(gauge, &rb_font_20, pal::TEXT, "--");
   lv_obj_align(c.pct, LV_ALIGN_CENTER, 0, -4);
   c.arc_caption = label(gauge, &rb_font_12, pal::MUTED);
+  lv_obj_set_style_text_align(c.arc_caption, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_line_space(c.arc_caption, -2, 0);
   lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 16);
 
   if (!g_landscape) {
@@ -842,8 +1051,16 @@ static void update_card(Card& c, const Provider& p) {
 
   if (prim && prim->used >= 0) {
     gauge_set(c.arc, prim->used);
-    lv_label_set_text_fmt(c.pct, "%d%%", prim->used);
-    lv_label_set_text(c.arc_caption, prim->label);
+    lv_label_set_text_fmt(c.pct, "%d%%", shown_value(prim->used));
+    // "left" goes on a second line, down in the gauge's open end, so the
+    // caption never runs into the ring.
+    if (g_state.show_left) {
+      lv_label_set_text_fmt(c.arc_caption, "%s\n%s", prim->label, tr(S_LEFT));
+      lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 22);
+    } else {
+      lv_label_set_text(c.arc_caption, prim->label);
+      lv_obj_align(c.arc_caption, LV_ALIGN_CENTER, 0, 16);
+    }
   } else {
     gauge_set(c.arc, -1);
     lv_label_set_text(c.pct, "--");
@@ -851,9 +1068,13 @@ static void update_card(Card& c, const Provider& p) {
   }
 
   if (sec && sec->used >= 0) {
-    lv_label_set_text(c.sec_label, sec->label);
-    lv_label_set_text_fmt(c.sec_pct, "%d%%", sec->used);
-    lv_bar_set_value(c.sec_bar, sec->used, LV_ANIM_ON);
+    if (g_state.show_left) {
+      lv_label_set_text_fmt(c.sec_label, "%s %s", sec->label, tr(S_LEFT));
+    } else {
+      lv_label_set_text(c.sec_label, sec->label);
+    }
+    lv_label_set_text_fmt(c.sec_pct, "%d%%", shown_value(sec->used));
+    lv_bar_set_value(c.sec_bar, shown_value(sec->used), LV_ANIM_ON);
     lv_obj_set_style_bg_color(c.sec_bar, C(level_color(sec->used)), LV_PART_INDICATOR);
     lv_obj_remove_flag(lv_obj_get_parent(c.sec_label), LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(c.sec_bar, LV_OBJ_FLAG_HIDDEN);
@@ -887,6 +1108,16 @@ static void rebuild_cards() {
   g_card_count = g_state.provider_count;
   for (int i = 0; i < g_card_count; i++) build_card(g_cards[i], g_body, i, g_card_count);
   g_built_layout = g_state.layout_rev;
+}
+
+// Highest use of the 5-hour and weekly windows across all tools, 0..100.
+static int worst_used() {
+  int worst = 0;
+  for (int i = 0; i < g_state.provider_count; i++) {
+    const Provider& p = g_state.providers[i];
+    for (int w = 0; w < p.window_count && w < 2; w++) worst = max(worst, p.windows[w].used);
+  }
+  return worst;
 }
 
 static Mood current_mood() {
@@ -939,6 +1170,9 @@ static void build_home() {
   lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(header, 8, 0);
   buddy_create(g_buddy, header, 32);
+  lv_obj_add_flag(g_buddy.face, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(g_buddy.face, 6);
+  lv_obj_add_event_cb(g_buddy.face, [](lv_event_t*) { buddy_poke(g_buddy); }, LV_EVENT_CLICKED, nullptr);
   lv_obj_t* titles = box(header);
   lv_obj_set_flex_grow(titles, 1);
   lv_obj_set_height(titles, LV_SIZE_CONTENT);
@@ -1062,14 +1296,16 @@ static void build_detail(int index) {
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(row, 4, 0);
     label(row, &rb_font_14, pal::TEXT, w.label);
-    if (w.used >= 0) {
+    if (w.used >= 0 && g_state.show_left) {
+      snprintf(buf, sizeof buf, "%d%% %s", shown_value(w.used), tr(S_LEFT));
+    } else if (w.used >= 0) {
       snprintf(buf, sizeof buf, "%d%%", w.used);
     } else {
       snprintf(buf, sizeof buf, "--");
     }
     label(row, &rb_font_14, w.used >= LEVEL_WARN ? level_color(w.used) : w.used >= 0 ? pal::TEXT : pal::MUTED, buf);
     lv_obj_t* bar = make_bar(row, 8);
-    lv_bar_set_value(bar, w.used > 0 ? w.used : 0, LV_ANIM_OFF);
+    lv_bar_set_value(bar, max(0, shown_value(w.used)), LV_ANIM_OFF);
     lv_obj_set_style_bg_color(bar, C(level_color(w.used)), LV_PART_INDICATOR);
     fmt_reset(w, buf, sizeof buf);
     if (buf[0]) {
@@ -1688,21 +1924,13 @@ static void play_found() {
   if (lv_screen_active() != g_search) lv_screen_load_anim(g_search, LV_SCR_LOAD_ANIM_FADE_IN, 200, 0, false);
   lv_anim_delete(&g_search_buddy, look_anim_cb);
   g_search_buddy.look = 0;
-  buddy_set_mood(g_search_buddy, Mood::Happy);
+  buddy_set_mood(g_search_buddy, Mood::Excited);
+  g_search_buddy.ping = 255;
   lv_label_set_text(g_search_title, tr(S_FOUND_TITLE));
   lv_label_set_text(g_search_body, tr(S_FOUND_BODY));
   lv_obj_add_flag(g_search_help, LV_OBJ_FLAG_HIDDEN);
 
-  lv_anim_t a;
-  lv_anim_init(&a);
-  lv_anim_set_var(&a, g_search_buddy.face);
-  lv_anim_set_exec_cb(&a, hop_anim_cb);
-  lv_anim_set_values(&a, 0, -12);
-  lv_anim_set_duration(&a, 200);
-  lv_anim_set_playback_duration(&a, 220);
-  lv_anim_set_repeat_count(&a, 3);
-  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-  lv_anim_start(&a);
+  buddy_hop(g_search_buddy, 12, 3);
 
   lv_timer_t* t = lv_timer_create(
       [](lv_timer_t*) { lv_screen_load_anim(g_home, LV_SCR_LOAD_ANIM_FADE_IN, 350, 0, false); }, 1700, nullptr);
@@ -1777,6 +2005,15 @@ void ui_on_state() {
     close_costs();
   }
   refresh_mood();
+  g_buddy.ping = 255;  // the antenna light flashes when fresh data arrives
+  // A limit was reset (use dropped a lot): the buddy cheers.
+  static int last_worst = -1;
+  const int worst = g_state.have_data ? worst_used() : -1;
+  if (last_worst >= 60 && worst >= 0 && worst <= last_worst - 40) {
+    buddy_poke(g_buddy);
+    buddy_hop(g_buddy, 5, 2);
+  }
+  last_worst = worst;
   ui_tick();
 }
 
@@ -1797,6 +2034,10 @@ void ui_tick() {
 }
 
 void ui_set_link(LinkState link) {
+  // Back from sleep or a lost link: wake up with a little hop.
+  if (link == LinkState::Connected && g_found && (g_link == LinkState::Lost || g_link == LinkState::PcSleeping)) {
+    buddy_poke(g_buddy);
+  }
   g_link = link;
   uint32_t color = pal::FAINT;
   Str text = S_LINK_WAIT;

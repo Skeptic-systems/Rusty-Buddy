@@ -1,8 +1,8 @@
 #pragma once
 #include <Arduino.h>
 
-// Data the desktop app pushes over USB. Everything is plain ASCII: the app
-// transliterates labels (ä -> ae) because the built-in fonts carry no umlauts.
+// Data the desktop app pushes over USB. Text is Latin-1 (the fonts carry umlauts
+// since 0.1.5); the app transliterates anything beyond that.
 
 constexpr int MAX_PROVIDERS = 4;
 constexpr int MAX_WINDOWS = 5;
@@ -58,6 +58,7 @@ struct AppState {
   int32_t tz_offset = 0;      // seconds east of UTC
   bool clock_valid = false;
   Lang lang = Lang::En;
+  bool show_left = true;      // gauges show what is left (true) or what is used
   CostData cost;
 };
 

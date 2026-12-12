@@ -41,6 +41,9 @@ pub struct Hello {
     /// Touch debug overlay; missing on firmware before 0.1.1.
     #[serde(default)]
     pub dbg: Option<bool>,
+    /// Gauges show what is left; missing on firmware before 0.1.7.
+    #[serde(default)]
+    pub left: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,7 @@ pub struct DeviceSettings {
     pub idle_timeout_secs: u32,
     pub lang: &'static str,
     pub touch_debug: bool,
+    pub show_left: bool,
 }
 
 pub enum Cmd {
@@ -134,6 +138,10 @@ pub fn candidate_ports(preferred: &str) -> Vec<String> {
     }
     // Linux exposes both /dev/ttyACM0 and /dev/serial/by-id links; keep real devices only.
     out.retain(|p| !p.contains("/by-id/"));
+    // macOS lists every port twice; /dev/tty.* waits for a carrier on open, /dev/cu.* does not.
+    if cfg!(target_os = "macos") {
+        out.retain(|p| !p.starts_with("/dev/tty."));
+    }
     out
 }
 
@@ -288,6 +296,9 @@ impl Link {
             if hello.dbg.unwrap_or(false) != s.touch_debug {
                 cfg["dbg"] = json!(s.touch_debug);
             }
+            if hello.left != Some(s.show_left) {
+                cfg["left"] = json!(s.show_left);
+            }
             if cfg.as_object().is_some_and(|o| o.len() > 1) {
                 let _ = send_line(conn.port.as_mut(), &cfg);
             }
@@ -344,7 +355,8 @@ impl Link {
                     let old = self.settings.replace(s.clone());
                     if changed {
                         let mut cfg = json!({
-                            "t": "cfg", "bri": s.brightness, "timeout": s.idle_timeout_secs, "dbg": s.touch_debug
+                            "t": "cfg", "bri": s.brightness, "timeout": s.idle_timeout_secs, "dbg": s.touch_debug,
+                            "left": s.show_left
                         });
                         if old.as_ref().map(|o| o.rotation) != Some(s.rotation) && old.is_some() {
                             cfg["rot"] = json!(s.rotation);

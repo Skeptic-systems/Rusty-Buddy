@@ -169,6 +169,12 @@ int main(int argc, char** argv) {
   ui_on_state();
   snprintf(path, sizeof path, "%s-1-home.ppm", out);
   shot(path);
+  g_state.show_left = false;  // gauges show what is used
+  ui_on_state();
+  snprintf(path, sizeof path, "%s-1b-home-used.ppm", out);
+  shot(path);
+  g_state.show_left = true;
+  ui_on_state();
 
   swipe(W / 2, H - 6, H - 120);  // up from the bottom edge: app launcher
   snprintf(path, sizeof path, "%s-6-launcher.ppm", out);

@@ -23,6 +23,17 @@ pub enum Theme {
     Dark,
 }
 
+/// What the gauges on the display and the tray menu count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Gauges {
+    /// What is left of each limit: full when fresh, empty when used up.
+    #[default]
+    Left,
+    /// What has been used: empty when fresh, full when used up.
+    Used,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -61,6 +72,8 @@ pub struct DisplayConfig {
     pub port: String,
     /// Show where the display senses the finger (red dot + coordinates) and log touches.
     pub touch_debug: bool,
+    /// Whether gauges count what is left (default) or what is used.
+    pub gauges: Gauges,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,6 +124,7 @@ impl Default for DisplayConfig {
             quiet_hours: QuietHours::default(),
             port: String::new(),
             touch_debug: false,
+            gauges: Gauges::Left,
         }
     }
 }
@@ -222,6 +236,7 @@ mod tests {
         assert!(cfg.providers.claude);
         assert_eq!(cfg.language, Language::En);
         assert_eq!(cfg.theme, Theme::System);
+        assert_eq!(cfg.display.gauges, Gauges::Left);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use eframe::egui::{
 
 use crate::{
     buddy::{self, Face, Mood},
-    config::{Config, Language, Theme},
+    config::{Config, Gauges, Language, Theme},
     i18n::tr,
     ipc::{self, Request},
     status::{ProviderStatus, Status},
@@ -210,6 +210,16 @@ fn color_title_bar(frame: &eframe::Frame, p: &Pal) {
     let Ok(handle) = frame.window_handle() else { return };
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
     let hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    // The buddy appears in the window itself; keep the caption free of a second copy
+    // (the taskbar still shows the icon).
+    {
+        use windows_sys::Win32::UI::Controls::{SetWindowThemeAttribute, WTA_NONCLIENT, WTA_OPTIONS, WTNCA_NODRAWICON};
+        let opts = WTA_OPTIONS { dwFlags: WTNCA_NODRAWICON, dwMask: WTNCA_NODRAWICON };
+        // SAFETY: valid window handle, pointer and size of a WTA_OPTIONS as documented.
+        unsafe {
+            SetWindowThemeAttribute(hwnd, WTA_NONCLIENT, &opts as *const WTA_OPTIONS as *const _, size_of::<WTA_OPTIONS>() as u32);
+        }
+    }
     let colorref = |c: Color32| c.r() as u32 | (c.g() as u32) << 8 | (c.b() as u32) << 16;
     for (attr, c) in [(DWMWA_CAPTION_COLOR, header_fill(p)), (DWMWA_BORDER_COLOR, header_fill(p)), (DWMWA_TEXT_COLOR, p.text)] {
         let value = colorref(c);
@@ -285,7 +295,7 @@ impl SettingsApp {
             self.starting_daemon = None;
         }
         self.ports = serialport::available_ports()
-            .map(|p| p.into_iter().map(|p| p.port_name).filter(|n| !n.contains("/by-id/")).collect())
+            .map(|p| p.into_iter().map(|p| p.port_name).filter(|n| !n.contains("/by-id/") && !(cfg!(target_os = "macos") && n.starts_with("/dev/tty."))).collect())
             .unwrap_or_default();
     }
 
@@ -663,11 +673,7 @@ impl eframe::App for SettingsApp {
             .frame(egui::Frame::new().fill(header_fill(p)).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 12 }))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mood = match &self.status {
-                        Some(s) if s.device.connected => Mood::Happy,
-                        _ => Mood::Neutral,
-                    };
-                    buddy::show(ui, 38.0, Face::idle(mood, self.time()));
+                    // No face here: the buddy shows up once, in the status card below.
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.label(RichText::new("Rusty Buddy").size(18.0).strong());
@@ -792,6 +798,23 @@ impl SettingsApp {
             ui.add_space(6.0);
             ui.label(tt("Orientation"));
             orientation_picker(ui, &mut d.rotation, lang);
+        });
+
+        section(ui, tt("Gauges"));
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tt("Gauges show"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    chips(ui, &mut d.gauges, &[(Gauges::Used, tt("What's used")), (Gauges::Left, tt("What's left"))]);
+                });
+            });
+            hint(
+                ui,
+                match d.gauges {
+                    Gauges::Left => tt("Full when a limit is fresh, empty when nothing is left."),
+                    Gauges::Used => tt("Empty when a limit is fresh, full when it is used up."),
+                },
+            );
         });
 
         section(ui, tt("Power"));
@@ -1177,9 +1200,14 @@ impl SettingsApp {
             hint(ui, t("The display follows the app's language."));
         });
 
-        section(ui, t("System"));
+        section(ui, t("Autostart"));
         card(ui, |ui| {
-            toggle_row(ui, &mut self.cfg.autostart, t("Start with the system"), None);
+            toggle_row(
+                ui,
+                &mut self.cfg.autostart,
+                t("Start Rusty Buddy automatically"),
+                Some(t("Starts with your computer, so the display shows your limits right away.")),
+            );
         });
 
         section(ui, t("Updates"));

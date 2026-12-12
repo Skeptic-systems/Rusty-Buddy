@@ -283,6 +283,7 @@ impl Engine {
             idle_timeout_secs: d.idle_timeout_secs,
             lang: if self.lang() == Language::De { "de" } else { "en" },
             touch_debug: d.touch_debug,
+            show_left: d.gauges == crate::config::Gauges::Left,
         }));
         let _ = self.device.send(device::Cmd::PreferredPort(d.port.clone()));
         if !startup {
@@ -908,6 +909,7 @@ impl Engine {
             self.last_status = Some(status);
         }
 
+        let left = self.cfg.display.gauges == crate::config::Gauges::Left;
         let mut lines = Vec::new();
         for s in self.slots.iter().filter(|s| s.detected && self.enabled(s.id)) {
             let line = match &s.usage {
@@ -920,7 +922,11 @@ impl Engine {
                             format!(
                                 "{} {}",
                                 providers::window_label(w, lang),
-                                w.used_percent.map_or("--".to_string(), |p| format!("{p:.0}%"))
+                                w.used_percent.map_or("--".to_string(), |p| if left {
+                                    format!("{:.0}% {}", (100.0 - p).clamp(0.0, 100.0), tr(lang, "left"))
+                                } else {
+                                    format!("{p:.0}%")
+                                })
                             )
                         })
                         .collect();
