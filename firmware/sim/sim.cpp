@@ -11,6 +11,7 @@
 #include "../src/ui.h"
 
 AppState g_state;
+
 static uint32_t g_ms = 0;
 uint32_t millis() { return g_ms; }
 
@@ -182,6 +183,66 @@ int main(int argc, char** argv) {
   swipe(W / 2, 80, 200);  // down: back to the tracker
   snprintf(path, sizeof path, "%s-7-back.ppm", out);
   shot(path);
+
+  // fuel app: before the app sent a place, then with prices
+  swipe(W / 2, H - 6, H - 120);
+  tap(landscape ? 160 : 176, landscape ? 112 : 175);  // "Fuel" tile
+  snprintf(path, sizeof path, "%s-8a-fuel-empty.ppm", out);
+  shot(path);
+  {
+    FuelData& f = g_state.fuel;
+    f.received = true;
+    f.set = true;
+    strcpy(f.place, "Langwieder Hauptstr. 10");
+    strcpy(f.petrol, "E5");
+    f.radius = 5;
+    f.updated = now - 120;
+    const struct {
+      const char* n;
+      const char* a;
+      int d;
+      bool o;
+      int di, b;
+    } st[] = {{"ARAL", "Bodenseestr. 252", 8, true, 1689, 1799},
+              {"Shell", "Verdistr. 141", 14, true, 1659, 1779},
+              {"JET", "Landsberger Str. 448", 21, true, 1639, 1749},
+              {"Total", "Am Knie 6", 27, true, 1669, 1769},
+              {"star", "Pasinger Str. 3", 33, false, 1649, 1759},
+              {"Esso", "Fürstenrieder Str. 270", 39, true, 1699, 1819},
+              {"Tankstelle Müller Söhne", "Lochhausener Str. 21", 44, true, 1679, 0}};
+    f.count = sizeof st / sizeof st[0];
+    for (int i = 0; i < f.count; i++) {
+      strcpy(f.st[i].name, st[i].n);
+      strcpy(f.st[i].street, st[i].a);
+      f.st[i].dist = st[i].d;
+      f.st[i].open = st[i].o;
+      f.st[i].diesel = st[i].di;
+      f.st[i].petrol = st[i].b;
+    }
+    // a typical day: dear in the morning, cheaper in the evening, gaps at first
+    for (int i = 0; i < FUEL_SLOTS; i++) {
+      int hour = (14 + i / 2) % 24;  // slot 0 = 24 h ago
+      int base = (hour >= 20 || hour < 1) ? 0 : (hour < 6 ? 60 : (hour < 12 ? 90 - (hour - 6) * 8 : 40 - (hour - 12) * 3));
+      f.hist_petrol[i] = i < 6 ? 0 : 1749 + base + (i % 3) * 4;
+      f.hist_diesel[i] = i < 6 ? 0 : 1639 + base - 10 + (i % 4) * 3;
+    }
+    f.sort = FuelSort::Petrol;
+    ui_on_fuel();
+  }
+  snprintf(path, sizeof path, "%s-8b-fuel.ppm", out);
+  shot(path);
+  tap(W * 3 / 4, 72);  // Diesel tile: sort by diesel
+  snprintf(path, sizeof path, "%s-8c-fuel-diesel.ppm", out);
+  shot(path);
+  tap(W - 29, H - 16);  // trend button
+  snprintf(path, sizeof path, "%s-8d-trend.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+  swipe(W / 2, H - 6, H - 120);
+  snprintf(path, sizeof path, "%s-8e-launcher-fuel.ppm", out);
+  shot(path);
+  tap(landscape ? 58 : 63, landscape ? 112 : 175);  // "Usage" tile: back to the tracker
+  run(400);
 
   tap(W - 61, H - 13);  // "$" button in the footer
   snprintf(path, sizeof path, "%s-5-costs.ppm", out);

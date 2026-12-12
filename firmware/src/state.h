@@ -47,6 +47,37 @@ struct CostData {
   CostSeries series[MAX_PROVIDERS];
 };
 
+// Fuel prices around the user's place, pushed by the app (Germany, Tankerkoenig).
+// Prices are tenths of a cent (1789 = 1,78 9), 0 = not sold / unknown.
+constexpr int MAX_STATIONS = 10;
+constexpr int FUEL_SLOTS = 48;  // last 24 hours in half-hour steps, oldest first
+
+struct Station {
+  char name[20];
+  char street[28];
+  int16_t dist;     // tenths of a km
+  bool open;
+  int16_t diesel;
+  int16_t petrol;
+};
+
+enum class FuelSort : uint8_t { Petrol = 0, Diesel = 1 };
+
+struct FuelData {
+  bool received = false;  // the app sent fuel data at least once
+  bool set = false;       // the user picked a place in the app
+  char err[32] = {};      // short problem text ("API key refused"), empty = fine
+  char place[40] = {};
+  char petrol[4] = "E5";  // which petrol price `petrol` holds
+  int radius = 5;
+  int64_t updated = 0;
+  int count = 0;
+  Station st[MAX_STATIONS];
+  int16_t hist_diesel[FUEL_SLOTS] = {};
+  int16_t hist_petrol[FUEL_SLOTS] = {};
+  FuelSort sort = FuelSort::Petrol;  // list order, chosen on the display
+};
+
 struct AppState {
   int provider_count = 0;
   Provider providers[MAX_PROVIDERS];
@@ -60,6 +91,7 @@ struct AppState {
   Lang lang = Lang::En;
   bool show_left = true;      // gauges show what is left (true) or what is used
   CostData cost;
+  FuelData fuel;
 };
 
 extern AppState g_state;

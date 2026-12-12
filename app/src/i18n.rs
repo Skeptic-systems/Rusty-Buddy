@@ -147,6 +147,47 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Starts with your computer, so the display shows your limits right away." => {
             "Startet mit deinem Computer, damit das Display deine Limits gleich anzeigt."
         }
+        // fuel prices
+        "Fuel" => "Tanken",
+        "Fuel prices" => "Spritpreise",
+        "Pick your place below." => "Wähle unten deinen Standort.",
+        "Add your free price key below." => "Trag unten deinen kostenlosen Preis-Schlüssel ein.",
+        "The price key was not accepted." => "Der Preis-Schlüssel wurde nicht angenommen.",
+        "No prices right now" => "Gerade keine Preise",
+        "Reading prices…" => "Lese Preise…",
+        "No station within this radius." => "Keine Tankstelle in diesem Umkreis.",
+        "stations within" => "Tankstellen im Umkreis von",
+        "updated" => "Stand",
+        "On the display: swipe up from the bottom edge and tap Fuel. Prices update every five minutes." => {
+            "Auf dem Display: vom unteren Rand nach oben wischen und Tanken antippen. Die Preise kommen alle fünf Minuten neu."
+        }
+        "Location" => "Standort",
+        "Change" => "Ändern",
+        "Cancel" => "Abbrechen",
+        "Radius" => "Umkreis",
+        "Petrol" => "Benzin",
+        "The display shows diesel and this petrol for the stations around you." => {
+            "Das Display zeigt Diesel und diese Benzinsorte für die Tankstellen um dich herum."
+        }
+        "Price key" => "Preis-Schlüssel",
+        "Hide" => "Verbergen",
+        "Show" => "Zeigen",
+        "Get a free key" => "Kostenlosen Schlüssel holen",
+        "It arrives by email within minutes." => "Er kommt in wenigen Minuten per Mail.",
+        "Prices come from the German Markttransparenzstelle für Kraftstoffe through Tankerkönig (CC BY 4.0). Germany only." => {
+            "Die Preise kommen von der Markttransparenzstelle für Kraftstoffe über Tankerkönig (CC BY 4.0). Nur Deutschland."
+        }
+        "Street, number, town" => "Straße, Hausnummer, Ort",
+        "The address search is not reachable right now." => "Die Adresssuche ist gerade nicht erreichbar.",
+        "No address found. Try the street with the town." => "Keine Adresse gefunden. Versuch es mit Straße und Ort.",
+        "Type your address; pick it from the list." => "Tipp deine Adresse ein und wähl sie aus der Liste.",
+        "API key missing" => "Schlüssel fehlt",
+        "API key refused" => "Schlüssel ungültig",
+        "No station nearby" => "Keine Tankstelle",
+        "Demo prices" => "Demo-Preise",
+        "Test key: the prices are only examples. Get your own key below." => {
+            "Test-Schlüssel: Die Preise sind nur Beispiele. Hol dir unten einen eigenen Schlüssel."
+        }
         _ => en,
     }
 }

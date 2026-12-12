@@ -5,6 +5,9 @@
 //     {"t":"hello"}                                  -> device answers with its hello
 //     {"t":"state","now":..,"tz":..,"providers":[..],"cost":{..}} usage snapshot (also a heartbeat)
 //     {"t":"ping","now":..,"tz":..}                  heartbeat
+//     {"t":"fuel","set":true,"err":"","place":..,"pet":"E5","r":5,"upd":..,
+//      "s":[{"n":"ARAL","a":"Hauptstr. 3","d":12,"o":true,"di":1659,"b":1789}],
+//      "h":{"di":[48 x price],"b":[48 x price]}}     fuel prices (tenths of a cent, d in 100 m)
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
 //     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","left":true,"dbg":true}
 //                                                    left: gauges show what is left (else what is used)
@@ -245,6 +248,41 @@ static void apply_state(JsonDocument& doc) {
   ui_on_state();
 }
 
+static void apply_fuel(JsonDocument& doc) {
+  FuelData& f = g_state.fuel;
+  f.received = true;
+  f.set = doc["set"] | false;
+  copy_str(f.err, sizeof f.err, doc["err"] | "");
+  copy_str(f.place, sizeof f.place, doc["place"] | "");
+  copy_str(f.petrol, sizeof f.petrol, doc["pet"] | "E5");
+  f.radius = doc["r"] | 5;
+  f.updated = doc["upd"] | (int64_t)0;
+  int n = 0;
+  for (JsonObject js : doc["s"].as<JsonArray>()) {
+    if (n >= MAX_STATIONS) break;
+    Station& s = f.st[n++];
+    copy_str(s.name, sizeof s.name, js["n"] | "");
+    copy_str(s.street, sizeof s.street, js["a"] | "");
+    s.dist = js["d"] | 0;
+    s.open = js["o"] | true;
+    s.diesel = js["di"] | 0;
+    s.petrol = js["b"] | 0;
+  }
+  f.count = n;
+  JsonArray hd = doc["h"]["di"].as<JsonArray>();
+  JsonArray hb = doc["h"]["b"].as<JsonArray>();
+  for (int i = 0; i < FUEL_SLOTS; i++) {
+    // Right-aligned like the cost days: the last value is always "now".
+    int src_d = (int)hd.size() - FUEL_SLOTS + i;
+    int src_b = (int)hb.size() - FUEL_SLOTS + i;
+    f.hist_diesel[i] = src_d >= 0 ? hd[src_d].as<int16_t>() : 0;
+    f.hist_petrol[i] = src_b >= 0 ? hb[src_b].as<int16_t>() : 0;
+  }
+  ui_on_fuel();
+}
+
+static void save_fuel_sort(FuelSort s) { prefs.putUChar("fsort", (uint8_t)s); }
+
 static void apply_cfg(JsonDocument& doc) {
   bool restart = false;
   if (doc["bri"].is<int>()) {
@@ -307,6 +345,9 @@ static void handle_line(char* line) {
     heard_from_host();
     host_says_off = !(doc["on"] | true);
     peek_until_ms = 0;
+  } else if (!strcmp(t, "fuel")) {
+    heard_from_host();
+    apply_fuel(doc);
   } else if (!strcmp(t, "cfg")) {
     heard_from_host();
     apply_cfg(doc);
@@ -441,6 +482,7 @@ void setup() {
   cfg_rotation = prefs.getUChar("rot", cfg_rotation) & 3;
   g_state.lang = (Lang)prefs.getUChar("lang", (uint8_t)Lang::En);
   g_state.show_left = prefs.getBool("left", true);
+  g_state.fuel.sort = (FuelSort)(prefs.getUChar("fsort", 0) & 1);
   paired = prefs.getBool("paired", false);
 
   tft.init();
@@ -463,6 +505,7 @@ void setup() {
   lv_indev_set_read_cb(indev, touch_cb);
 
   ui_on_refresh_request = request_refresh;
+  ui_on_fuel_sort = save_fuel_sort;
   ui_init((cfg_rotation & 1) == 1, paired);
   lv_timer_handler();
 }

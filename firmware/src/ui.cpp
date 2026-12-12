@@ -5,8 +5,10 @@
 // Home:   header (buddy + mood + clock), one card per provider, footer (link, costs, refresh)
 // Detail: tap a card to see every limit window of that provider with its reset time.
 // Costs:  the "$" button: estimated API value per day for the last two weeks.
-// Apps:   swipe up from the bottom edge of Home: a launcher with one tile per app. The usage
+// Apps:   swipe up from the bottom edge of an app: a launcher with one tile per app. The usage
 //         tracker (Home) is the first app and always the one shown after start.
+// Fuel:   the second app: fuel prices around the user's place, cheapest first, with a
+//         sketched 24-hour curve; its chart button opens the trend page.
 
 #include "ui.h"
 
@@ -81,6 +83,15 @@ enum Str {
   S_NOW,
   S_APPS,
   S_APP_TRACKER,
+  S_APP_FUEL,
+  S_FUEL_SETUP_TITLE,
+  S_FUEL_SETUP_BODY,
+  S_FUEL_LOADING,
+  S_FUEL_CHECK,
+  S_CLOSED,
+  S_TREND,
+  S_TREND_EMPTY,
+  S_LOW_AT,
   S_COUNT
 };
 
@@ -126,6 +137,15 @@ static const char* const STR_EN[S_COUNT] = {
     "now",
     "Apps",
     "Usage",
+    "Fuel",
+    "Where do you fill up?",
+    "Enter your place in the Rusty Buddy app under Fuel.",
+    "Reading prices...",
+    "Check it in the app under Fuel.",
+    "closed",
+    "Price trend",
+    "The curve fills up over the day.",
+    "low %s",
 };
 
 static const char* const STR_DE[S_COUNT] = {
@@ -170,6 +190,15 @@ static const char* const STR_DE[S_COUNT] = {
     "jetzt",
     "Apps",
     "Nutzung",
+    "Tanken",
+    "Wo tankst du?",
+    "Gib deinen Standort in der Rusty-Buddy-App unter Tanken ein.",
+    "Lese Preise...",
+    "Prüf das in der App unter Tanken.",
+    "zu",
+    "Preisverlauf",
+    "Die Kurve füllt sich im Lauf des Tages.",
+    "tief %s",
 };
 
 static const char* tr(Str s) {
@@ -473,7 +502,8 @@ static void gauge_set(lv_obj_t* g, int used) {
   lv_anim_start(&a);
 }
 
-// App icon of the usage tracker: a warm tile with a three-zone dial and a needle.
+// App icon of the usage tracker, drawn with a pen: a three-zone dial whose zones are
+// outlined and hatched like the cost bars, and a needle with a little overshoot.
 static void tracker_icon_draw_cb(lv_event_t* e) {
   lv_layer_t* layer = lv_event_get_layer(e);
   lv_area_t a;
@@ -481,17 +511,28 @@ static void tracker_icon_draw_cb(lv_event_t* e) {
   const int32_t s = lv_area_get_width(&a);
   lv_point_t c = area_center(a);
   c.y += s / 12;
-  const int32_t r = s * 7 / 20;
-  const int32_t w = max<int32_t>(5, s / 9);
+  const int32_t r = s * 8 / 20;
+  const int32_t w = max<int32_t>(7, s / 7);
   const int zones[4] = {0, LEVEL_WARN, LEVEL_HIGH, 100};
   for (int z = 0; z < 3; z++) {
-    int32_t from = gauge_angle(zones[z]) + (z ? 3 : 0);
-    draw_arc(layer, c, r, w, from, gauge_angle(zones[z + 1]), level_color(zones[z] + 1), LV_OPA_COVER, z != 1);
+    const uint32_t col = level_color(zones[z] + 1);
+    const int32_t from = gauge_angle(zones[z]) + (z ? 4 : 0);
+    const int32_t to = gauge_angle(zones[z + 1]);
+    draw_arc(layer, c, r, w, from, to, col, LV_OPA_20, false);
+    // hatching: slanted strokes across the band
+    for (int32_t deg = from + 3; deg < to - 1; deg += 8) {
+      draw_line(layer, polar(c, r - 2, deg + 4), polar(c, r - w + 2, deg), 1, col, LV_OPA_80);
+    }
+    // pen outline: outer and inner edge, the outer one bright
+    draw_arc(layer, c, r, 2, from, to, lv_color_to_u32(lv_color_lighten(C(col), LV_OPA_40)) & 0xFFFFFF, LV_OPA_COVER,
+             true);
+    draw_arc(layer, c, r - w + 2, 2, from, to, col, LV_OPA_COVER, true);
   }
-  // needle at about 70 %
-  const lv_point_t tip = polar(c, r - w - 2, gauge_angle(70));
-  draw_line(layer, c, tip, 4, pal::TEXT, LV_OPA_COVER);
-  draw_disc(layer, c, w / 2 + 3, pal::PEACH, LV_OPA_COVER);
+  // needle at about 70 %, drawn twice a hair apart like a quick pen stroke
+  const lv_point_t tip = polar(c, r - w / 2, gauge_angle(70));
+  draw_line(layer, c, tip, 3, pal::TEXT, LV_OPA_COVER);
+  draw_line(layer, {c.x + 1, c.y}, {tip.x + 1, tip.y + 1}, 1, pal::TEXT, LV_OPA_60);
+  draw_disc(layer, c, w / 2 + 2, pal::PEACH, LV_OPA_COVER);
   draw_disc(layer, c, 2, pal::COCOA, LV_OPA_COVER);
 }
 
@@ -1647,6 +1688,729 @@ static void open_costs() {
   lv_timer_set_auto_delete(g_costs_timeout, false);
 }
 
+// ------------------------------------------------------------------- fuel ---
+// Fuel prices around the user's place. Two tiles on top: the cheapest price now and a
+// sketched curve of the last 24 hours per fuel; a tap on a tile sorts the list by that
+// fuel. Below, the stations with both prices, the cheapest one ringed by hand. The
+// chart button opens the trend page. Prices are tenths of a cent: 1789 = "1,78 9".
+namespace fuelpal {
+constexpr uint32_t PETROL = 0x8CC49A;  // green, like the nozzle
+constexpr uint32_t DIESEL = 0xE8B04B;  // yellow, like the nozzle
+}  // namespace fuelpal
+
+void (*ui_on_fuel_sort)(FuelSort) = nullptr;
+
+static lv_obj_t* g_app = nullptr;  // the app the launcher returns to (g_home or g_fuel)
+static lv_obj_t* g_fuel = nullptr;
+static lv_obj_t* g_fuel_sub;
+static lv_obj_t* g_fuel_clock;
+static lv_obj_t* g_fuel_tiles[2];  // indexed by FuelSort
+static lv_obj_t* g_fuel_list;
+static lv_obj_t* g_fuel_rows[MAX_STATIONS];
+static lv_obj_t* g_fuel_empty;
+static lv_obj_t* g_fuel_empty_title;
+static lv_obj_t* g_fuel_empty_body;
+static lv_obj_t* g_fuel_link_dot;
+static lv_obj_t* g_fuel_updated;
+static lv_obj_t* g_fuel_trend_btn;
+static lv_obj_t* g_trend = nullptr;
+static lv_timer_t* g_trend_timeout = nullptr;
+static int g_fuel_order[MAX_STATIONS];  // station indices in list order
+
+static constexpr int FUEL_ROW_H = 34;
+static constexpr int PRICE_COL = 64;
+
+static int16_t st_price(const Station& s, FuelSort k) { return k == FuelSort::Diesel ? s.diesel : s.petrol; }
+static uint32_t fuel_color(FuelSort k) { return k == FuelSort::Diesel ? fuelpal::DIESEL : fuelpal::PETROL; }
+static const int16_t* fuel_hist(FuelSort k) {
+  return k == FuelSort::Diesel ? g_state.fuel.hist_diesel : g_state.fuel.hist_petrol;
+}
+
+static void fuel_name(FuelSort k, char* out, size_t n) {
+  if (k == FuelSort::Diesel) {
+    snprintf(out, n, "Diesel");
+  } else {
+    snprintf(out, n, "Super %s", g_state.fuel.petrol);
+  }
+}
+
+// Cheapest price of an open station right now, 0 if none sells it.
+static int fuel_cheapest(FuelSort k) {
+  const FuelData& f = g_state.fuel;
+  int low = 0;
+  for (int i = 0; i < f.count; i++) {
+    int p = st_price(f.st[i], k);
+    if (f.st[i].open && p > 0 && (!low || p < low)) low = p;
+  }
+  return low;
+}
+
+// List order: open before closed, then by the chosen fuel's price, then by distance.
+static void fuel_sort() {
+  const FuelData& f = g_state.fuel;
+  for (int i = 0; i < f.count; i++) g_fuel_order[i] = i;
+  auto key_less = [&](int a, int b) {
+    const Station& x = f.st[a];
+    const Station& y = f.st[b];
+    if (x.open != y.open) return x.open;
+    int px = st_price(x, f.sort), py = st_price(y, f.sort);
+    if ((px > 0) != (py > 0)) return px > 0;
+    if (px != py) return px < py;
+    return x.dist < y.dist;
+  };
+  for (int i = 1; i < f.count; i++) {
+    int v = g_fuel_order[i], j = i - 1;
+    while (j >= 0 && key_less(v, g_fuel_order[j])) {
+      g_fuel_order[j + 1] = g_fuel_order[j];
+      j--;
+    }
+    g_fuel_order[j + 1] = v;
+  }
+}
+
+static int32_t text_w(const char* t, const lv_font_t* f) {
+  lv_point_t s;
+  lv_text_get_size(&s, t, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  return s.x;
+}
+
+static void draw_text(lv_layer_t* layer, const lv_area_t& a, const char* t, const lv_font_t* f, uint32_t color,
+                      lv_opa_t opa = LV_OPA_COVER, lv_text_align_t align = LV_TEXT_ALIGN_LEFT) {
+  lv_draw_label_dsc_t d;
+  lv_draw_label_dsc_init(&d);
+  d.font = f;
+  d.color = C(color);
+  d.opa = opa;
+  d.text = t;
+  d.text_local = 1;
+  d.align = align;
+  lv_draw_label(layer, &d, &a);
+}
+
+// Shortens `src` with a trailing ".." until it fits `maxw` (UTF-8 safe).
+static void fit_text(const char* src, const lv_font_t* f, int32_t maxw, char* out, size_t n) {
+  snprintf(out, n, "%s", src);
+  if (text_w(out, f) <= maxw) return;
+  size_t len = strlen(out);
+  char tmp[64];
+  while (len > 0) {
+    do {
+      len--;
+    } while (len > 0 && ((unsigned char)out[len] & 0xC0) == 0x80);
+    out[len] = 0;
+    while (len > 0 && out[len - 1] == ' ') out[--len] = 0;
+    snprintf(tmp, sizeof tmp, "%s..", out);
+    if (text_w(tmp, f) <= maxw) break;
+  }
+  snprintf(out, n, "%s", tmp);
+}
+
+// A price the way German price boards write it: "1,78" with the tenth of a cent
+// raised and small. Drawn left from `x` or, with `right`, ending at `x`; vertically
+// centred on `cy`. Returns the area it took.
+static lv_area_t draw_price(lv_layer_t* layer, int32_t x, int32_t cy, int milli, const lv_font_t* big,
+                            const lv_font_t* small, uint32_t color, bool right, lv_opa_t opa = LV_OPA_COVER) {
+  char main_t[12], sup[4];
+  if (milli > 0) {
+    snprintf(main_t, sizeof main_t, "%d%c%02d", milli / 1000, g_state.lang == Lang::De ? ',' : '.', (milli / 10) % 100);
+    snprintf(sup, sizeof sup, "%d", milli % 10);
+  } else {
+    snprintf(main_t, sizeof main_t, "--");
+    sup[0] = 0;
+  }
+  const int32_t wm = text_w(main_t, big);
+  const int32_t ws = sup[0] ? text_w(sup, small) + 1 : 0;
+  const int32_t hb = lv_font_get_line_height(big);
+  const int32_t x1 = right ? x - wm - ws : x;
+  const lv_area_t am = {x1, cy - hb / 2, x1 + wm - 1, cy - hb / 2 + hb - 1};
+  draw_text(layer, am, main_t, big, milli > 0 ? color : pal::FAINT, opa);
+  if (sup[0]) {
+    const int32_t hs = lv_font_get_line_height(small);
+    const int32_t top = am.y1 + (hb - hs) / 4;  // raised: sits on the cap line
+    draw_text(layer, {am.x2 + 2, top, am.x2 + 2 + ws, top + hs - 1}, sup, small, color, opa);
+  }
+  return {am.x1, am.y1, am.x2 + ws, am.y2};
+}
+
+// A loop drawn around something with a pen: a bit uneven, the end runs past the start.
+static void pen_loop(lv_layer_t* layer, lv_point_t c, int32_t rx, int32_t ry, uint32_t color, int32_t w) {
+  constexpr int N = 30;
+  lv_point_t prev = {0, 0};
+  for (int i = 0; i <= N; i++) {
+    const float a = 3.6f + (6.2832f + 0.8f) * i / N;
+    const float wob = 1.0f + 0.06f * sinf(a * 2.0f + 0.7f) + 0.07f * i / N;  // spirals out a little
+    const lv_point_t p = pt(c.x + cosf(a) * rx * wob, c.y + sinf(a) * ry * wob);
+    if (i) draw_line(layer, prev, p, w, color, LV_OPA_COVER);
+    prev = p;
+  }
+}
+
+// Price range of a history (non-zero values) widened so small moves do not look huge.
+static void hist_range(const int16_t* const* hs, int count, int& lo, int& hi) {
+  lo = 0;
+  hi = 0;
+  for (int k = 0; k < count; k++) {
+    for (int i = 0; i < FUEL_SLOTS; i++) {
+      int v = hs[k][i];
+      if (v <= 0) continue;
+      if (!lo || v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+  }
+  if (!lo) return;
+  const int min_span = 60;  // 6 cents
+  if (hi - lo < min_span) {
+    int mid = (hi + lo) / 2;
+    lo = mid - min_span / 2;
+    hi = mid + min_span / 2;
+  }
+  int pad = (hi - lo) / 8;
+  lo -= pad;
+  hi += pad;
+}
+
+static int hist_points(const int16_t* v) {
+  int n = 0;
+  for (int i = 0; i < FUEL_SLOTS; i++) n += v[i] > 0;
+  return n;
+}
+
+// The price curve: a pen line with hatching under it and a dot for "now".
+static void draw_curve(lv_layer_t* layer, const lv_area_t& a, const int16_t* v, int lo, int hi, uint32_t color,
+                       int32_t w, bool fill, bool now_dot) {
+  const int span = max(1, hi - lo);
+  const int32_t aw = lv_area_get_width(&a) - 1, ah = lv_area_get_height(&a) - 1;
+  auto X = [&](int i) { return a.x1 + (int32_t)((int64_t)aw * i / (FUEL_SLOTS - 1)); };
+  auto Y = [&](int p) { return a.y2 - (int32_t)((int64_t)ah * (p - lo) / span); };
+  if (fill) {
+    // pen hatching: short vertical strokes, every third pixel
+    for (int i = 0; i + 1 < FUEL_SLOTS; i++) {
+      if (v[i] <= 0 || v[i + 1] <= 0) continue;
+      const int32_t x1 = X(i), x2 = X(i + 1), y1 = Y(v[i]), y2 = Y(v[i + 1]);
+      for (int32_t x = x1 + (3 - (x1 - a.x1) % 3) % 3; x < x2; x += 3) {
+        const int32_t y = y1 + (y2 - y1) * (x - x1) / max<int32_t>(1, x2 - x1);
+        if (a.y2 - y > 3) draw_line(layer, {x, y + w}, {x, a.y2}, 1, color, LV_OPA_40);
+      }
+    }
+  }
+  int last = -1;
+  for (int i = 0; i + 1 < FUEL_SLOTS; i++) {
+    if (v[i] <= 0 || v[i + 1] <= 0) continue;
+    draw_line(layer, {X(i), Y(v[i])}, {X(i + 1), Y(v[i + 1])}, w, color, LV_OPA_COVER);
+  }
+  for (int i = FUEL_SLOTS - 1; i >= 0; i--) {
+    if (v[i] > 0) {
+      last = i;
+      break;
+    }
+  }
+  if (last >= 0 && now_dot) {
+    const lv_point_t p = {X(last), Y(v[last])};
+    draw_disc(layer, p, w + 3, color, LV_OPA_30);
+    draw_disc(layer, p, w + 1, color, LV_OPA_COVER);
+  }
+}
+
+// The fuel app's logo: a pump drawn with a pen. Hatched body with a bright top edge,
+// a window, the base, the hose and the nozzle. Same design as in the desktop app.
+static void draw_pump(lv_layer_t* layer, const lv_area_t& box_a, uint32_t color, uint32_t bg) {
+  const float s = (float)min(lv_area_get_width(&box_a), lv_area_get_height(&box_a));
+  const lv_point_t c = area_center(box_a);
+  const float ox = c.x - s / 2, oy = c.y - s / 2;
+  auto P = [&](float x, float y) { return pt(ox + x * s, oy + y * s); };
+  const int32_t lw = max<int32_t>(2, lroundf(s / 16));
+  const lv_point_t b1 = P(0.18f, 0.14f), b2 = P(0.62f, 0.86f);
+  const lv_area_t body = {b1.x, b1.y, b2.x, b2.y};
+  const int32_t rad = max<int32_t>(2, lroundf(s / 11));
+  draw_box(layer, body, rad, color, LV_OPA_20, 0, 0);
+  const lv_area_t inner = {body.x1 + lw, body.y1 + lw, body.x2 - lw, body.y2 - lw};
+  hatch(layer, inner, color, LV_OPA_60);
+  draw_box(layer, body, rad, color, LV_OPA_TRANSP, lw, color);
+  // bright pencil edge on top
+  draw_line(layer, {body.x1 + rad, body.y1 + lw / 2}, {body.x2 - rad, body.y1 + lw / 2}, lw,
+            lv_color_to_u32(lv_color_lighten(C(color), LV_OPA_50)) & 0xFFFFFF, LV_OPA_COVER);
+  // window with the price
+  const lv_point_t w1 = P(0.27f, 0.26f), w2 = P(0.53f, 0.46f);
+  draw_box(layer, {w1.x, w1.y, w2.x, w2.y}, max<int32_t>(1, rad / 2), bg, LV_OPA_COVER, max<int32_t>(1, lw - 1), color);
+  // base
+  draw_line(layer, P(0.08f, 0.88f), P(0.72f, 0.88f), lw + 1, color, LV_OPA_COVER);
+  // hose: out of the side, down, back up to the nozzle holder
+  const lv_point_t hose[] = {P(0.62f, 0.32f), P(0.73f, 0.32f), P(0.80f, 0.40f), P(0.80f, 0.68f),
+                             P(0.85f, 0.74f), P(0.90f, 0.68f), P(0.90f, 0.32f)};
+  for (size_t i = 0; i + 1 < sizeof hose / sizeof hose[0]; i++) draw_line(layer, hose[i], hose[i + 1], lw, color, LV_OPA_COVER);
+  draw_line(layer, P(0.84f, 0.31f), P(0.95f, 0.19f), lw + 1, color, LV_OPA_COVER);
+}
+
+static void pump_mark_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  draw_pump(lv_event_get_layer(e), a, (uint32_t)(uintptr_t)lv_event_get_user_data(e), pal::BG);
+}
+
+static void fuel_tile_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  const FuelSort k = (FuelSort)(intptr_t)lv_event_get_user_data(e);
+  const bool sel = g_state.fuel.sort == k;
+  const uint32_t col = fuel_color(k);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  const int32_t w = lv_area_get_width(&a);
+
+  if (sel) {
+    // chosen: the drawn look of the desktop chips, a hatched wash with a bright edge
+    hatch(layer, {a.x1 + 3, a.y1 + 3, a.x2 - 3, a.y2 - 3}, col, LV_OPA_10);
+    draw_line(layer, {a.x1 + 8, a.y1 + 1}, {a.x2 - 8, a.y1 + 1}, 2, col, LV_OPA_COVER);
+  }
+  char name[16];
+  fuel_name(k, name, sizeof name);
+  draw_disc(layer, {a.x1 + 13, a.y1 + 14}, 4, col, LV_OPA_COVER);
+  draw_text(layer, {a.x1 + 22, a.y1 + 6, a.x2 - 4, a.y1 + 22}, name, &rb_font_12, sel ? pal::TEXT : pal::MUTED);
+  const bool roomy = w >= 140;
+  draw_price(layer, a.x1 + 9, a.y2 - 18, fuel_cheapest(k), roomy ? &rb_font_20 : &rb_font_16, &rb_font_12,
+             sel ? pal::TEXT : pal::MUTED, false);
+
+  // the last 24 hours, sketched on the right
+  const int16_t* h = fuel_hist(k);
+  if (hist_points(h) >= 2) {
+    int lo, hi;
+    hist_range(&h, 1, lo, hi);
+    const lv_area_t sp = {a.x1 + w * 54 / 100, a.y1 + 10, a.x2 - 9, a.y2 - 9};
+    draw_curve(layer, sp, h, lo, hi, col, 2, true, true);
+  }
+}
+
+static void fuel_tile_clicked_cb(lv_event_t* e) {
+  const FuelSort k = (FuelSort)(intptr_t)lv_event_get_user_data(e);
+  if (g_state.fuel.sort == k) return;
+  g_state.fuel.sort = k;
+  if (ui_on_fuel_sort) ui_on_fuel_sort(k);
+  ui_on_fuel();
+  lv_obj_scroll_to_y(g_fuel_list, 0, LV_ANIM_ON);
+}
+
+static void fuel_row_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  const int slot = (int)(intptr_t)lv_event_get_user_data(e);
+  const FuelData& f = g_state.fuel;
+  if (slot >= f.count) return;
+  const Station& s = f.st[g_fuel_order[slot]];
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  const lv_opa_t opa = s.open ? LV_OPA_COVER : LV_OPA_50;
+  const int32_t cy = (a.y1 + a.y2) / 2;
+  const int32_t text_right = a.x2 - 2 * PRICE_COL - 4;
+
+  char buf[64], fit[64];
+  fit_text(s.name, &rb_font_14, text_right - a.x1 - 4, fit, sizeof fit);
+  draw_text(layer, {a.x1 + 4, a.y1 + 2, text_right, a.y1 + 19}, fit, &rb_font_14, pal::TEXT, opa);
+  const char sep = g_state.lang == Lang::De ? ',' : '.';
+  if (s.open) {
+    snprintf(buf, sizeof buf, "%d%c%d km \xC2\xB7 %s", s.dist / 10, sep, s.dist % 10, s.street);
+  } else {
+    snprintf(buf, sizeof buf, "%s \xC2\xB7 %d%c%d km", tr(S_CLOSED), s.dist / 10, sep, s.dist % 10);
+  }
+  fit_text(buf, &rb_font_12, text_right - a.x1 - 4, fit, sizeof fit);
+  draw_text(layer, {a.x1 + 4, a.y1 + 19, text_right, a.y2}, fit, &rb_font_12, s.open ? pal::MUTED : pal::FAINT, opa);
+
+  // prices in the order of the tiles: petrol, then diesel
+  for (FuelSort k : {FuelSort::Petrol, FuelSort::Diesel}) {
+    const bool sel = f.sort == k;
+    const int32_t right = a.x2 - (k == FuelSort::Petrol ? PRICE_COL : 0) - 10;
+    const int price = st_price(s, k);
+    const lv_area_t pa = draw_price(layer, right, cy, price, sel ? &rb_font_16 : &rb_font_14, &rb_font_12,
+                                    sel ? pal::TEXT : pal::MUTED, true, opa);
+    if (sel && s.open && price > 0 && price == fuel_cheapest(k)) {
+      pen_loop(layer, area_center(pa), lv_area_get_width(&pa) / 2 + 7, lv_area_get_height(&pa) / 2 + 2,
+               fuel_color(k), 2);
+    }
+  }
+  // dashed rule between rows
+  if (slot + 1 < f.count) {
+    lv_draw_line_dsc_t l;
+    lv_draw_line_dsc_init(&l);
+    l.color = C(pal::CARD_EDGE);
+    l.width = 1;
+    l.dash_width = 4;
+    l.dash_gap = 3;
+    l.p1.x = a.x1 + 4;
+    l.p1.y = a.y2;
+    l.p2.x = a.x2 - 4;
+    l.p2.y = a.y2;
+    lv_draw_line(layer, &l);
+  }
+}
+
+// Little chart glyph for the trend button: a zigzag over a baseline.
+static void trend_glyph_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  const lv_point_t c = area_center(a);
+  const lv_point_t p[] = {{c.x - 9, c.y + 2}, {c.x - 4, c.y - 3}, {c.x + 1, c.y + 1}, {c.x + 8, c.y - 6}};
+  for (int i = 0; i < 3; i++) draw_line(layer, p[i], p[i + 1], 2, pal::PEACH, LV_OPA_COVER);
+  draw_line(layer, {c.x - 10, c.y + 7}, {c.x + 10, c.y + 7}, 1, pal::MUTED, LV_OPA_COVER);
+}
+
+static void open_trend();
+
+static void build_fuel() {
+  g_fuel = lv_obj_create(nullptr);
+  lv_obj_remove_style_all(g_fuel);
+  lv_obj_set_style_bg_opa(g_fuel, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(g_fuel, C(pal::BG), 0);
+  lv_obj_set_flex_flow(g_fuel, LV_FLEX_FLOW_COLUMN);
+  lv_obj_remove_flag(g_fuel, LV_OBJ_FLAG_SCROLLABLE);
+
+  // header: logo, title and place, clock
+  lv_obj_t* header = box(g_fuel);
+  lv_obj_set_size(header, LV_PCT(100), HEADER_H);
+  lv_obj_set_style_pad_hor(header, 10, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(header, 8, 0);
+  lv_obj_t* logo = box(header);
+  lv_obj_set_size(logo, 30, 30);
+  lv_obj_add_event_cb(logo, pump_mark_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(uintptr_t)pal::PEACH);
+  lv_obj_t* titles = box(header);
+  lv_obj_set_flex_grow(titles, 1);
+  lv_obj_set_height(titles, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(titles, LV_FLEX_FLOW_COLUMN);
+  label(titles, &rb_font_14, pal::TEXT, tr(S_APP_FUEL));
+  g_fuel_sub = label(titles, &rb_font_12, pal::MUTED);
+  lv_obj_set_width(g_fuel_sub, LV_PCT(100));
+  lv_label_set_long_mode(g_fuel_sub, LV_LABEL_LONG_DOT);
+  g_fuel_clock = label(header, &rb_font_20, pal::TEXT, "--:--");
+
+  // tiles
+  lv_obj_t* tiles = box(g_fuel);
+  lv_obj_set_size(tiles, LV_PCT(100), g_landscape ? 56 : 64);
+  lv_obj_set_style_pad_hor(tiles, 8, 0);
+  lv_obj_set_style_pad_column(tiles, 8, 0);
+  lv_obj_set_flex_flow(tiles, LV_FLEX_FLOW_ROW);
+  for (FuelSort k : {FuelSort::Petrol, FuelSort::Diesel}) {
+    lv_obj_t* t = lv_obj_create(tiles);
+    lv_obj_remove_style_all(t);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_grow(t, 1);
+    lv_obj_set_height(t, LV_PCT(100));
+    lv_obj_set_style_radius(t, 10, 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(t, C(pal::CARD), 0);
+    lv_obj_set_style_bg_color(t, C(pal::CARD_EDGE), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(t, 1, 0);
+    lv_obj_set_style_border_color(t, C(pal::CARD_EDGE), 0);
+    lv_obj_add_event_cb(t, fuel_tile_draw_cb, LV_EVENT_DRAW_MAIN_END, (void*)(intptr_t)k);
+    lv_obj_add_event_cb(t, fuel_tile_clicked_cb, LV_EVENT_CLICKED, (void*)(intptr_t)k);
+    g_fuel_tiles[(int)k] = t;
+  }
+
+  // station list
+  g_fuel_list = box(g_fuel);
+  lv_obj_set_width(g_fuel_list, LV_PCT(100));
+  lv_obj_set_flex_grow(g_fuel_list, 1);
+  lv_obj_set_style_pad_hor(g_fuel_list, 6, 0);
+  lv_obj_set_style_pad_top(g_fuel_list, 2, 0);
+  lv_obj_set_flex_flow(g_fuel_list, LV_FLEX_FLOW_COLUMN);
+  lv_obj_add_flag(g_fuel_list, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(g_fuel_list, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_scroll_dir(g_fuel_list, LV_DIR_VER);
+  lv_obj_set_scroll_snap_y(g_fuel_list, LV_SCROLL_SNAP_START);
+  lv_obj_set_scrollbar_mode(g_fuel_list, LV_SCROLLBAR_MODE_OFF);
+  for (int i = 0; i < MAX_STATIONS; i++) {
+    lv_obj_t* r = box(g_fuel_list);
+    lv_obj_set_size(r, LV_PCT(100), FUEL_ROW_H);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_SNAPPABLE);
+    lv_obj_add_event_cb(r, fuel_row_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)i);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
+    g_fuel_rows[i] = r;
+  }
+
+  // empty state over tiles and list
+  g_fuel_empty = box(g_fuel);
+  lv_obj_add_flag(g_fuel_empty, LV_OBJ_FLAG_FLOATING);
+  lv_obj_set_size(g_fuel_empty, LV_PCT(100), g_h - HEADER_H - FOOTER_H);
+  lv_obj_set_pos(g_fuel_empty, 0, HEADER_H);
+  lv_obj_set_style_bg_opa(g_fuel_empty, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(g_fuel_empty, C(pal::BG), 0);
+  lv_obj_set_style_pad_hor(g_fuel_empty, 16, 0);
+  lv_obj_set_flex_flow(g_fuel_empty, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(g_fuel_empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(g_fuel_empty, 6, 0);
+  lv_obj_t* big = box(g_fuel_empty);
+  lv_obj_set_size(big, 64, 64);
+  lv_obj_add_event_cb(big, pump_mark_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(uintptr_t)pal::PEACH);
+  g_fuel_empty_title = label(g_fuel_empty, &rb_font_20, pal::PEACH);
+  g_fuel_empty_body = label(g_fuel_empty, &rb_font_14, pal::MUTED);
+  lv_obj_set_width(g_fuel_empty_body, LV_PCT(100));
+  lv_label_set_long_mode(g_fuel_empty_body, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(g_fuel_empty_body, LV_TEXT_ALIGN_CENTER, 0);
+
+  // footer
+  lv_obj_t* footer = box(g_fuel);
+  lv_obj_set_size(footer, LV_PCT(100), FOOTER_H);
+  lv_obj_set_style_pad_hor(footer, 10, 0);
+  lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(footer, 6, 0);
+  g_fuel_link_dot = dot(footer, 7, pal::FAINT);
+  g_fuel_updated = label(footer, &rb_font_12, pal::MUTED);
+  lv_obj_set_flex_grow(g_fuel_updated, 1);
+  lv_label_set_long_mode(g_fuel_updated, LV_LABEL_LONG_DOT);
+  g_fuel_trend_btn = icon_button(footer, 38, 28, &rb_font_14, pal::PEACH, "", [](lv_event_t*) { open_trend(); });
+  lv_obj_add_event_cb(g_fuel_trend_btn, trend_glyph_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+
+  lv_obj_t* handle = box(g_fuel);
+  lv_obj_add_flag(handle, LV_OBJ_FLAG_FLOATING);
+  lv_obj_set_size(handle, 40, 3);
+  lv_obj_set_style_radius(handle, 2, 0);
+  lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(handle, C(pal::FAINT), 0);
+  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, -2);
+}
+
+static void fuel_tick() {
+  if (!g_fuel) return;
+  lv_label_set_text(g_fuel_clock, lv_label_get_text(g_clock));
+  const FuelData& f = g_state.fuel;
+  char when[12] = "", buf[64];
+  if (f.updated > 0 && g_state.clock_valid) fmt_clock(f.updated, when, sizeof when);
+  if (f.count > 0 && f.err[0]) {
+    // old prices, new problem (offline): say both
+    snprintf(buf, sizeof buf, "%s \xC2\xB7 %s %s", f.err, tr(S_UPDATED), when);
+    lv_obj_set_style_text_color(g_fuel_updated, C(pal::AMBER), 0);
+  } else {
+    snprintf(buf, sizeof buf, when[0] ? "%s %s" : "", tr(S_UPDATED), when);
+    lv_obj_set_style_text_color(g_fuel_updated, C(pal::MUTED), 0);
+  }
+  lv_label_set_text(g_fuel_updated, buf);
+}
+
+// --------------------------------------------------------------- trend page --
+static void close_trend() {
+  if (!g_trend) return;
+  if (g_trend_timeout) {
+    lv_timer_delete(g_trend_timeout);
+    g_trend_timeout = nullptr;
+  }
+  lv_obj_t* old = g_trend;
+  g_trend = nullptr;
+  lv_screen_load_anim(g_fuel, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 180, 0, false);
+  lv_obj_delete_delayed(old, 250);
+}
+
+// Start time of a history slot, rounded to the half hour.
+static int64_t slot_time(int i) {
+  int64_t t = now_unix() - (int64_t)(FUEL_SLOTS - i) * 1800;
+  return t / 1800 * 1800;
+}
+
+static int hist_low_index(const int16_t* v) {
+  int best = -1;
+  for (int i = 0; i < FUEL_SLOTS; i++) {
+    if (v[i] > 0 && (best < 0 || v[i] <= v[best])) best = i;  // latest of equal lows
+  }
+  return best;
+}
+
+static void trend_chart_draw_cb(lv_event_t* e) {
+  const FuelData& f = g_state.fuel;
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const FuelSort sel = f.sort;
+  const FuelSort other = sel == FuelSort::Diesel ? FuelSort::Petrol : FuelSort::Diesel;
+  const int16_t* hs[2] = {fuel_hist(sel), fuel_hist(other)};
+  if (hist_points(hs[0]) < 2 && hist_points(hs[1]) < 2) {
+    draw_text(layer, {a.x1, (a.y1 + a.y2) / 2 - 8, a.x2, (a.y1 + a.y2) / 2 + 10}, tr(S_TREND_EMPTY), &rb_font_14,
+              pal::MUTED, LV_OPA_COVER, LV_TEXT_ALIGN_CENTER);
+    return;
+  }
+  int lo, hi;
+  hist_range(hs, 2, lo, hi);
+  const lv_area_t p = {a.x1 + 2, a.y1 + 22, a.x2 - 6, a.y2 - 4};
+
+  // guide lines every 5 cents, dashed like the cost chart's average
+  lv_draw_line_dsc_t l;
+  lv_draw_line_dsc_init(&l);
+  l.color = C(pal::CARD_EDGE);
+  l.width = 1;
+  l.dash_width = 4;
+  l.dash_gap = 3;
+  const int span = max(1, hi - lo);
+  for (int g = (lo / 50 + 1) * 50; g < hi; g += 50) {
+    const int32_t y = p.y2 - (int32_t)((int64_t)(lv_area_get_height(&p) - 1) * (g - lo) / span);
+    l.p1.x = p.x1;
+    l.p1.y = y;
+    l.p2.x = p.x2;
+    l.p2.y = y;
+    lv_draw_line(layer, &l);
+    char t[12];
+    snprintf(t, sizeof t, "%d%c%02d", g / 1000, g_state.lang == Lang::De ? ',' : '.', (g / 10) % 100);
+    draw_text(layer, {p.x1, y - 15, p.x1 + 40, y - 1}, t, &rb_font_12, pal::FAINT);
+  }
+
+  draw_curve(layer, p, hs[1], lo, hi, fuel_color(other), 2, false, true);
+  draw_curve(layer, p, hs[0], lo, hi, fuel_color(sel), 3, true, true);
+
+  // the day's low of the chosen fuel: ringed, with its price and time on a pill
+  const int li = hist_low_index(hs[0]);
+  if (li >= 0) {
+    const int32_t x = p.x1 + (int32_t)((int64_t)(lv_area_get_width(&p) - 1) * li / (FUEL_SLOTS - 1));
+    const int32_t y = p.y2 - (int32_t)((int64_t)(lv_area_get_height(&p) - 1) * (hs[0][li] - lo) / span);
+    pen_loop(layer, {x, y}, 8, 7, pal::TEXT, 2);
+    char when[12];
+    fmt_clock(slot_time(li), when, sizeof when);
+    // pill under the low, kept inside the chart
+    const int32_t pw = 84, ph = 20;
+    int32_t px = max(p.x1, min(x - pw / 2, p.x2 - pw));
+    int32_t py = min(y + 12, p.y2 - ph);
+    if (py < y + 8) py = y - 12 - ph;
+    const lv_area_t pill = {px, py, px + pw - 1, py + ph - 1};
+    draw_box(layer, pill, 6, pal::BG, LV_OPA_COVER, 1, pal::CARD_EDGE);
+    const lv_area_t pr = draw_price(layer, px + 6, py + ph / 2, hs[0][li], &rb_font_14, &rb_font_12, pal::TEXT, false);
+    draw_text(layer, {pr.x2 + 6, py + 3, pill.x2 - 4, pill.y2}, when, &rb_font_12, pal::MUTED);
+  }
+}
+
+static void build_trend() {
+  const FuelData& f = g_state.fuel;
+  lv_obj_t* scr = plain_screen();
+  lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
+  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(scr, [](lv_event_t*) { close_trend(); }, LV_EVENT_CLICKED, nullptr);
+
+  lv_obj_t* header = box(scr);
+  lv_obj_set_size(header, LV_PCT(100), 40);
+  lv_obj_set_style_pad_hor(header, 8, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(header, 8, 0);
+  icon_button(header, 40, 32, &rb_font_16, pal::TEXT, LV_SYMBOL_LEFT, [](lv_event_t*) { close_trend(); });
+  lv_obj_t* title = label(header, &rb_font_20, pal::TEXT, tr(S_TREND));
+  lv_obj_set_flex_grow(title, 1);
+  label(header, &rb_font_12, pal::MUTED, "24 h");
+
+  lv_obj_t* area = box(scr);
+  lv_obj_set_width(area, LV_PCT(100));
+  lv_obj_set_flex_grow(area, 1);
+  lv_obj_set_style_pad_hor(area, 10, 0);
+  lv_obj_set_flex_flow(area, LV_FLEX_FLOW_COLUMN);
+  lv_obj_t* ch = box(area);
+  lv_obj_set_width(ch, LV_PCT(100));
+  lv_obj_set_flex_grow(ch, 1);
+  lv_obj_add_event_cb(ch, trend_chart_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+
+  lv_obj_t* xrow = box(area);
+  lv_obj_set_size(xrow, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(xrow, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(xrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  char t[12];
+  fmt_clock(slot_time(0), t, sizeof t);
+  label(xrow, &rb_font_12, pal::MUTED, t);
+  fmt_clock(slot_time(FUEL_SLOTS / 2), t, sizeof t);
+  label(xrow, &rb_font_12, pal::MUTED, t);
+  label(xrow, &rb_font_12, pal::MUTED, tr(S_NOW));
+
+  // legend: which line is which, and when each was cheapest
+  lv_obj_t* legend = box(scr);
+  lv_obj_set_size(legend, LV_PCT(100), LV_SIZE_CONTENT);
+  lv_obj_set_style_pad_hor(legend, 10, 0);
+  lv_obj_set_style_pad_ver(legend, 5, 0);
+  lv_obj_set_style_pad_column(legend, 6, 0);
+  lv_obj_set_style_pad_row(legend, 2, 0);
+  lv_obj_set_flex_flow(legend, LV_FLEX_FLOW_ROW_WRAP);
+  lv_obj_set_flex_align(legend, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  for (FuelSort k : {f.sort, f.sort == FuelSort::Diesel ? FuelSort::Petrol : FuelSort::Diesel}) {
+    lv_obj_t* item = box(legend);  // dot and text stay together when the row wraps
+    lv_obj_set_size(item, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(item, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(item, 6, 0);
+    dot(item, 8, fuel_color(k));
+    char name[16], line[48], when[12];
+    fuel_name(k, name, sizeof name);
+    const int li = hist_low_index(fuel_hist(k));
+    if (li >= 0) {
+      fmt_clock(slot_time(li), when, sizeof when);
+      char low[24];
+      snprintf(low, sizeof low, tr(S_LOW_AT), when);
+      snprintf(line, sizeof line, "%s %s%s", name, low, k == f.sort ? "   " : "");
+    } else {
+      snprintf(line, sizeof line, "%s%s", name, k == f.sort ? "   " : "");
+    }
+    label(item, &rb_font_12, k == f.sort ? pal::TEXT : pal::MUTED, line);
+  }
+  lv_obj_t* src = label(scr, &rb_font_12, pal::FAINT, "MTS-K / Tankerk\xC3\xB6nig");
+  lv_obj_add_flag(src, LV_OBJ_FLAG_FLOATING);
+  lv_obj_align(src, LV_ALIGN_TOP_RIGHT, -10, 42);
+
+  lv_obj_t* old = g_trend;
+  g_trend = scr;
+  lv_screen_load_anim(scr, old ? LV_SCR_LOAD_ANIM_NONE : LV_SCR_LOAD_ANIM_MOVE_TOP, old ? 0 : 180, 0, false);
+  if (old) lv_obj_delete_delayed(old, 100);
+}
+
+static void open_trend() {
+  build_trend();
+  if (g_trend_timeout) lv_timer_delete(g_trend_timeout);
+  g_trend_timeout = lv_timer_create([](lv_timer_t*) { close_trend(); }, 45000, nullptr);
+  lv_timer_set_repeat_count(g_trend_timeout, 1);
+  lv_timer_set_auto_delete(g_trend_timeout, false);
+}
+
+void ui_on_fuel() {
+  if (!g_fuel) return;
+  const FuelData& f = g_state.fuel;
+  char buf[64];
+  if (f.set && f.place[0]) {
+    snprintf(buf, sizeof buf, "%s \xC2\xB7 %d km", f.place, f.radius);
+    lv_label_set_text(g_fuel_sub, buf);
+  } else {
+    lv_label_set_text(g_fuel_sub, "");
+  }
+  fuel_sort();
+  for (int i = 0; i < MAX_STATIONS; i++) {
+    if (i < f.count) {
+      lv_obj_remove_flag(g_fuel_rows[i], LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(g_fuel_rows[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_invalidate(g_fuel_rows[i]);
+  }
+  for (lv_obj_t* t : g_fuel_tiles) lv_obj_invalidate(t);
+
+  // nothing to list: say why
+  if (f.count > 0) {
+    lv_obj_add_flag(g_fuel_empty, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    const char* title;
+    const char* body;
+    if (!f.received || !f.set) {
+      title = tr(S_FUEL_SETUP_TITLE);
+      body = tr(S_FUEL_SETUP_BODY);
+    } else if (f.err[0]) {
+      title = f.err;
+      body = tr(S_FUEL_CHECK);
+    } else {
+      title = tr(S_FUEL_LOADING);
+      body = "";
+    }
+    lv_label_set_text(g_fuel_empty_title, title);
+    lv_label_set_text(g_fuel_empty_body, body);
+    lv_obj_remove_flag(g_fuel_empty, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (f.count > 0) {
+    lv_obj_remove_flag(g_fuel_trend_btn, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(g_fuel_trend_btn, LV_OBJ_FLAG_HIDDEN);
+  }
+  if (g_trend) build_trend();
+  fuel_tick();
+}
+
 // -------------------------------------------------------------- launcher ---
 static lv_obj_t* g_launcher = nullptr;
 static lv_obj_t* g_launcher_clock = nullptr;
@@ -1655,7 +2419,66 @@ static lv_timer_t* g_launcher_timeout = nullptr;
 static void close_launcher() {
   if (!g_launcher || lv_screen_active() != g_launcher) return;
   if (g_launcher_timeout) lv_timer_pause(g_launcher_timeout);
-  lv_screen_load_anim(g_home, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 200, 0, false);
+  lv_screen_load_anim(g_app, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 200, 0, false);
+}
+
+static void open_app(lv_obj_t* scr) {
+  g_app = scr;
+  close_launcher();
+}
+
+// Wavy pen underline under the name of the app that is open. User data: the
+// address of the app's screen pointer (the screens are built after the launcher).
+static void app_mark_draw_cb(lv_event_t* e) {
+  if (*(lv_obj_t**)lv_event_get_user_data(e) != g_app) return;
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const int32_t cy = (a.y1 + a.y2) / 2;
+  lv_point_t prev = {a.x1, cy};
+  for (int32_t x = a.x1 + 3; x <= a.x2; x += 3) {
+    const lv_point_t q = pt((float)x, cy + sinf((x - a.x1) * 0.45f) * 1.3f);
+    draw_line(lv_event_get_layer(e), prev, q, 2, pal::PEACH, LV_OPA_COVER);
+    prev = q;
+  }
+}
+
+static lv_obj_t* app_tile(lv_obj_t* parent, int w, int h);
+
+// One app on the launcher: a tile with its drawn icon on a warm square and its name.
+static lv_obj_t* app_entry(lv_obj_t* grid, int w, int h, lv_event_cb_t icon_cb, const char* name, lv_obj_t** scr) {
+  lv_obj_t* t = app_tile(grid, w, h);
+  lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_radius(t, 10, 0);
+  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(t, C(pal::CARD), 0);
+  lv_obj_set_style_bg_color(t, C(pal::CARD_EDGE), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(t, 1, 0);
+  lv_obj_set_style_border_color(t, C(pal::CARD_EDGE), 0);
+  lv_obj_set_style_pad_row(t, 6, 0);
+  lv_obj_add_event_cb(t, [](lv_event_t* e) { open_app(*(lv_obj_t**)lv_event_get_user_data(e)); }, LV_EVENT_CLICKED,
+                      scr);
+  lv_obj_t* icon = box(t);
+  lv_obj_set_size(icon, 58, 58);
+  lv_obj_set_style_radius(icon, 14, 0);
+  lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(icon, C(0x4A3426), 0);
+  lv_obj_set_style_bg_grad_color(icon, C(0x2A1F18), 0);
+  lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_border_width(icon, 1, 0);
+  lv_obj_set_style_border_color(icon, C(0x5A4232), 0);
+  lv_obj_add_event_cb(icon, icon_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+  label(t, &rb_font_14, pal::TEXT, name);
+  lv_obj_t* mark = box(t);
+  lv_obj_set_size(mark, 34, 5);
+  lv_obj_add_event_cb(mark, app_mark_draw_cb, LV_EVENT_DRAW_MAIN, scr);
+  return t;
+}
+
+static void pump_icon_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const lv_area_t in = {a.x1 + 10, a.y1 + 9, a.x2 - 9, a.y2 - 10};
+  draw_pump(lv_event_get_layer(e), in, pal::PEACH, 0x2E2219);
 }
 
 // Empty slot for a future app: a dashed outline, sketched rather than boxed.
@@ -1719,30 +2542,11 @@ static void build_launcher() {
   const int tw = (g_w - 24 - 10 * (cols - 1)) / cols;
   const int th = g_landscape ? 112 : 116;
 
-  // the usage tracker
-  lv_obj_t* t = app_tile(grid, tw, th);
-  lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_style_radius(t, 10, 0);
-  lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(t, C(pal::CARD), 0);
-  lv_obj_set_style_bg_color(t, C(pal::CARD_EDGE), LV_STATE_PRESSED);
-  lv_obj_set_style_border_width(t, 1, 0);
-  lv_obj_set_style_border_color(t, C(pal::CARD_EDGE), 0);
-  lv_obj_add_event_cb(t, [](lv_event_t*) { close_launcher(); }, LV_EVENT_CLICKED, nullptr);
-  lv_obj_t* icon = box(t);
-  lv_obj_set_size(icon, 58, 58);
-  lv_obj_set_style_radius(icon, 14, 0);
-  lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(icon, C(0x4A3426), 0);
-  lv_obj_set_style_bg_grad_color(icon, C(0x2A1F18), 0);
-  lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
-  lv_obj_set_style_border_width(icon, 1, 0);
-  lv_obj_set_style_border_color(icon, C(0x5A4232), 0);
-  lv_obj_add_event_cb(icon, tracker_icon_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
-  label(t, &rb_font_14, pal::TEXT, tr(S_APP_TRACKER));
+  app_entry(grid, tw, th, tracker_icon_draw_cb, tr(S_APP_TRACKER), &g_home);
+  app_entry(grid, tw, th, pump_icon_draw_cb, tr(S_APP_FUEL), &g_fuel);
 
   // room for the next apps
-  for (int i = 1; i < cols; i++) {
+  for (int i = 2; i < cols; i++) {
     lv_obj_t* slot = app_tile(grid, tw, th);
     lv_obj_add_event_cb(slot, slot_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
   }
@@ -1751,13 +2555,13 @@ static void build_launcher() {
   lv_obj_add_flag(hint, LV_OBJ_FLAG_FLOATING);
   lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -4);
 
-  // Unattended, the display always goes back to the tracker.
+  // Unattended, the launcher goes back to the app it was opened from.
   g_launcher_timeout = lv_timer_create([](lv_timer_t*) { close_launcher(); }, 45000, nullptr);
   lv_timer_pause(g_launcher_timeout);
 }
 
 static void open_launcher() {
-  if (lv_screen_active() != g_home) return;
+  if (lv_screen_active() != g_app) return;
   lv_label_set_text(g_launcher_clock, lv_label_get_text(g_clock));
   lv_timer_reset(g_launcher_timeout);
   lv_timer_resume(g_launcher_timeout);
@@ -1781,7 +2585,7 @@ bool ui_on_touch(bool pressed, int32_t x, int32_t y) {
     if (start_screen == g_launcher && g_launcher_timeout) lv_timer_reset(g_launcher_timeout);
     return false;
   }
-  if (start_screen == g_home && lv_screen_active() == g_home && start_y >= g_h - SWIPE_ZONE &&
+  if (start_screen == g_app && lv_screen_active() == g_app && start_y >= g_h - SWIPE_ZONE &&
       start_y - y >= SWIPE_DIST) {
     fired = true;
     open_launcher();
@@ -1940,6 +2744,8 @@ void ui_init(bool landscape, bool paired) {
   g_w = lv_display_get_horizontal_resolution(d);
   g_h = lv_display_get_vertical_resolution(d);
   build_home();
+  build_fuel();
+  g_app = g_home;
   build_launcher();
   build_search();
   build_setup();
@@ -1956,6 +2762,7 @@ void ui_init(bool landscape, bool paired) {
     lv_timer_set_repeat_count(t, 1);
   }
   ui_set_link(LinkState::Waiting);
+  ui_on_fuel();
   ui_tick();
 }
 
@@ -2011,6 +2818,7 @@ void ui_tick() {
   fmt_age_short(newest, buf, sizeof buf);
   lv_label_set_text(g_updated, buf);
   if (g_launcher_clock) lv_label_set_text(g_launcher_clock, lv_label_get_text(g_clock));
+  fuel_tick();
 }
 
 void ui_set_link(LinkState link) {
@@ -2028,6 +2836,7 @@ void ui_set_link(LinkState link) {
     case LinkState::PcSleeping: color = pal::FAINT; text = S_LINK_SLEEP; break;
   }
   lv_obj_set_style_bg_color(g_link_dot, C(color), 0);
+  if (g_fuel_link_dot) lv_obj_set_style_bg_color(g_fuel_link_dot, C(color), 0);
   lv_label_set_text(g_link_label, tr(text));
   refresh_mood();
   if (link == LinkState::Connected) play_found();

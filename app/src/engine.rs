@@ -14,14 +14,15 @@ use chrono::Timelike;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{Config, Language},
+    config::{Config, Language, Petrol},
     costs::{self, CostSummary},
     device::{self, DeviceSettings},
+    fuel::{self, FuelError, Station},
     i18n::tr,
     ipc::Request,
     platform::PowerEvent,
     providers::{self, FetchError, Provider, Usage},
-    status::{DeviceStatus, FlashStatus, ProviderStatus, Status, UpdateStatus},
+    status::{DeviceStatus, FlashStatus, FuelStatus, ProviderStatus, Status, UpdateStatus},
     update,
 };
 
@@ -33,6 +34,10 @@ const COST_SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 const FIRST_COST_SCAN: Duration = Duration::from_secs(4);
 /// Days of cost history sent to the display.
 const DEVICE_COST_DAYS: usize = 14;
+/// Fuel prices: Tankerkönig asks home displays for at most one reading per five minutes.
+const FUEL_EVERY: Duration = Duration::from_secs(5 * 60);
+/// After a refused key, try again only this rarely (or when the settings change).
+const FUEL_KEY_RETRY: Duration = Duration::from_secs(3600);
 
 pub enum Msg {
     Power(PowerEvent, Option<Sender<()>>),
@@ -44,6 +49,7 @@ pub enum Msg {
     FlashProgress(f32, String),
     FlashDone(Result<(), String>),
     Costs(CostSummary),
+    Fuel { source: String, result: Result<Vec<Station>, FuelError> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +131,15 @@ struct Engine {
     cost_summary: Option<CostSummary>,
     cost_scanning: bool,
     next_cost_scan: Instant,
+    // fuel prices
+    fuel_stations: Vec<Station>,
+    fuel_error: Option<FuelError>,
+    fuel_updated: Option<i64>,
+    fuel_in_flight: bool,
+    fuel_next: Instant,
+    /// Place, radius and key the current readings belong to.
+    fuel_source: String,
+    fuel_history: fuel::History,
     // setup
     paired: bool,
     opened_for_setup: bool,
@@ -156,6 +171,15 @@ fn display_text(s: &str, latin1: bool) -> String {
         }
     }
     out
+}
+
+/// What a fuel reading depends on; a change means the old prices are for another place.
+fn fuel_source(cfg: &Config) -> String {
+    let f = &cfg.fuel;
+    if !f.ready() {
+        return String::new();
+    }
+    format!("{:.5}/{:.5}/{:.1}/{}", f.lat, f.lng, f.radius_km, f.api_key.trim())
 }
 
 fn notify(summary: &str, body: &str) {
@@ -222,6 +246,13 @@ impl Engine {
             cost_summary: None,
             cost_scanning: false,
             next_cost_scan: now + FIRST_COST_SCAN,
+            fuel_stations: Vec::new(),
+            fuel_error: None,
+            fuel_updated: None,
+            fuel_in_flight: false,
+            fuel_next: now,
+            fuel_source: String::new(),
+            fuel_history: fuel::History::load(),
             paired: paired_marker().exists(),
             opened_for_setup: false,
             opened_for_permission: false,
@@ -266,6 +297,7 @@ impl Engine {
             }
             self.schedule_fetches();
             self.maybe_scan_costs();
+            self.maybe_read_fuel();
             self.maybe_check_update();
             self.update_power();
             self.publish();
@@ -290,6 +322,16 @@ impl Engine {
             // Enabled providers may have changed; refresh the display right away.
             self.push_state();
         }
+        // Place, radius or key changed: read again now. Otherwise (petrol type,
+        // language) the display only needs the same data again.
+        if fuel_source(&self.cfg) != self.fuel_source {
+            self.fuel_source = fuel_source(&self.cfg);
+            self.fuel_stations.clear();
+            self.fuel_error = None;
+            self.fuel_updated = None;
+            self.fuel_next = Instant::now();
+        }
+        self.push_fuel();
     }
 
     // ------------------------------------------------------------ messages --
@@ -337,6 +379,7 @@ impl Engine {
                 self.cost_summary = Some(summary);
                 self.push_state();
             }
+            Msg::Fuel { source, result } => self.on_fuel(source, result),
         }
     }
 
@@ -478,6 +521,7 @@ impl Engine {
             }
         }
         self.push_state();
+        self.push_fuel();
     }
 
     // ------------------------------------------------------------- polling --
@@ -732,6 +776,107 @@ impl Engine {
         }))
     }
 
+    // ----------------------------------------------------------------- fuel --
+    fn maybe_read_fuel(&mut self) {
+        let f = &self.cfg.fuel;
+        if !f.ready() || self.fuel_in_flight || self.suspended || self.shutting_down || Instant::now() < self.fuel_next {
+            return;
+        }
+        self.fuel_in_flight = true;
+        let (key, lat, lng, radius) = (f.api_key.clone(), f.lat, f.lng, f.radius_km);
+        let source = self.fuel_source.clone();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = fuel::stations(&http, &key, lat, lng, radius);
+            let _ = tx.send(Msg::Fuel { source, result });
+        });
+    }
+
+    fn on_fuel(&mut self, source: String, result: Result<Vec<Station>, FuelError>) {
+        self.fuel_in_flight = false;
+        if source != self.fuel_source {
+            // The settings changed while this was on its way; the new reading is due now.
+            return;
+        }
+        // Not on round times, as Tankerkönig asks: 5 minutes plus a few random seconds.
+        let jitter = Duration::from_secs(7 + (SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) % 47) as u64);
+        match result {
+            Ok(stations) => {
+                let now = providers::now_unix();
+                self.fuel_history.record(&self.cfg.fuel.place, now, &stations);
+                self.fuel_history.save();
+                self.fuel_stations = stations;
+                self.fuel_error = None;
+                self.fuel_updated = Some(now);
+                self.fuel_next = Instant::now() + FUEL_EVERY + jitter;
+            }
+            Err(e) => {
+                log::warn!("fuel prices: {e}");
+                self.fuel_next = Instant::now() + if e == FuelError::Key { FUEL_KEY_RETRY } else { FUEL_EVERY } + jitter;
+                self.fuel_error = Some(e);
+            }
+        }
+        self.push_fuel();
+    }
+
+    /// The `fuel` message: up to ten stations with diesel and the chosen petrol
+    /// price (tenths of a cent), and the cheapest price around over the last day.
+    fn device_fuel(&self) -> Value {
+        let lang = self.lang();
+        let latin1 = self.display_latin1();
+        let f = &self.cfg.fuel;
+        let petrol: fn(&Station) -> Option<f64> = match f.petrol {
+            Petrol::E5 => |s| s.e5,
+            Petrol::E10 => |s| s.e10,
+        };
+        let err = match &self.fuel_error {
+            _ if !f.has_place() => "",
+            None if f.api_key.trim().is_empty() => tr(lang, "API key missing"),
+            None if self.fuel_updated.is_some() && self.fuel_stations.is_empty() => tr(lang, "No station nearby"),
+            None if fuel::is_demo_key(&f.api_key) => tr(lang, "Demo prices"),
+            None => "",
+            Some(FuelError::Key) => tr(lang, "API key refused"),
+            Some(FuelError::Other(_)) => tr(lang, "Offline"),
+        };
+        let stations: Vec<Value> = fuel::pick(&self.fuel_stations, petrol)
+            .iter()
+            .map(|s| {
+                json!({
+                    "n": display_text(&s.short, latin1),
+                    "a": display_text(&s.street, latin1),
+                    "d": (s.dist_km * 10.0).round() as i64,
+                    "o": s.open,
+                    "di": fuel::milli(s.diesel),
+                    "b": fuel::milli(petrol(s)),
+                })
+            })
+            .collect();
+        let now = providers::now_unix();
+        let place = f.place.split(',').next().unwrap_or("").trim();
+        json!({
+            "t": "fuel",
+            "set": f.has_place(),
+            "err": display_text(err, latin1),
+            "place": display_text(place, latin1),
+            "pet": if f.petrol == Petrol::E10 { "E10" } else { "E5" },
+            "r": f.radius_km.round() as i64,
+            "upd": self.fuel_updated.unwrap_or(0),
+            "s": stations,
+            "h": {
+                "di": self.fuel_history.slots(now, |p| p.diesel),
+                "b": match f.petrol {
+                    Petrol::E5 => self.fuel_history.slots(now, |p| p.e5),
+                    Petrol::E10 => self.fuel_history.slots(now, |p| p.e10),
+                },
+            },
+        })
+    }
+
+    fn push_fuel(&mut self) {
+        let _ = self.device.send(device::Cmd::Fuel(self.device_fuel()));
+    }
+
     // ---------------------------------------------------------------- power --
     fn off_reason(&self) -> Option<&'static str> {
         let lang = self.lang();
@@ -901,6 +1046,14 @@ impl Engine {
             display_off_reason: self.off_reason().map(str::to_string),
             costs: self.cost_summary.clone(),
             paired: self.paired,
+            fuel: FuelStatus {
+                active: self.cfg.fuel.ready(),
+                loading: self.fuel_in_flight && self.fuel_updated.is_none(),
+                stations: self.fuel_stations.len(),
+                error: self.fuel_error.as_ref().map(|e| e.to_string()),
+                key_refused: self.fuel_error == Some(FuelError::Key),
+                updated_at: self.fuel_updated,
+            },
         };
         if self.last_status.as_ref() != Some(&status) {
             let mut stamped = status.clone();

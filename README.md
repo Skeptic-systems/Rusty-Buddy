@@ -48,12 +48,13 @@ A little desk display that shows how much of your AI coding limits you have used
 2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
 3. Close the window. The app keeps running in the tray. The tray menu shows your usage and costs at a glance; the display shows them in full.
 
-The settings window holds settings only: **Display** (connection, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
+The settings window holds settings only: **Display** (connection, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often), **Fuel** (your place, radius, petrol type and price key) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
 
 On the display:
 - **Looking for the app:** until the app answers, the buddy looks left and right for it. A brand-new display that finds no app after a few seconds shows where to get it, as a link and a QR code. **OK, done!** goes back to searching. When the app answers, the buddy cheers *Found you!* and the dashboard appears.
 - **Home:** one card per tool. The ring shows the 5-hour window, the bar shows the weekly window, and the text below says when it resets. By default they show what is left of each limit; **Settings → Display → Gauges** switches them to what is used. Either way they turn green, yellow (from 60 % used) or red (from 85 % used) as the limit fills. The buddy shows how close you are to your limits: the light on its antenna is green when all is well, red and with a sweat drop near a limit, grey while it sleeps. It flashes when fresh data arrives, the buddy cheers when a limit resets and hops when you tap it.
-- **Apps:** swipe up from the bottom edge to see all apps on the display. The usage tracker is the first one, and the display always starts in it. Swipe down or tap it to go back.
+- **Apps:** swipe up from the bottom edge to see all apps on the display: **Usage** and **Fuel**. The display always starts in Usage. Tap an app to open it; swipe down to go back to the one you came from.
+- **Fuel:** fuel prices around your place (Germany only). Two tiles show the cheapest Super and Diesel price right now, each with a sketched curve of the last 24 hours; tap a tile to sort the stations by that fuel. The list shows each station's short name, distance and both prices, and the cheapest price is circled. The chart button at the bottom right opens the 24-hour trend with the time each price was lowest. Set it up under **Settings → Fuel**: type your address and pick it from the suggestions, choose a radius and E5 or E10, and paste a free [Tankerkönig key](https://onboarding.tankerkoenig.de). Prices come from the Markttransparenzstelle für Kraftstoffe via Tankerkönig (CC BY 4.0) and are read every five minutes, as Tankerkönig asks. Address suggestions come from Photon (OpenStreetMap).
 - **Detail view:** tap a card to see every limit window, including per-model weekly limits and the tool's API value over 30 days.
 - **Costs:** the **$** button at the bottom shows today, 7 and 30 days and a bar per day for the last two weeks.
 - **Refresh:** the ⟳ button at the bottom right reads the usage again immediately.
@@ -116,6 +117,7 @@ Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port
 | PC → display | `{"t":"state","now":…,"tz":…,"providers":[{"id","name","plan","color","ok","err","upd","c30","win":[{"l","u","r"}]}],"cost":{"t","w","m","x":[…],"s":[{"n","c","v":[…],"m"}]}}` | usage snapshot; `cost` amounts are in cents, `v` holds the last 14 days |
 | PC → display | `{"t":"ping","now":…,"tz":…}` | heartbeat, every 20 s |
 | PC → display | `{"t":"power","on":false}` | backlight off/on |
+| PC → display | `{"t":"fuel","set":true,"err":"","place":…,"pet":"E5","r":5,"upd":…,"s":[{"n","a","d","o","di","b"}],"h":{"di":[…],"b":[…]}}` | fuel prices: up to 10 stations (`d` in 100 m, prices in tenths of a cent, 0 = none), `h` holds the cheapest price per half hour for the last 24 hours |
 | PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","left":true,"dbg":false}` | display settings (`left`: gauges show what is left instead of what is used; `dbg`: touch debug overlay, not stored on the display) |
 | display → PC | `{"t":"refresh"}` | the refresh button was tapped |
 | display → PC | `{"t":"touch","x":…,"y":…,"rx":…,"ry":…}` | finger down (only in touch debug mode) |

@@ -34,6 +34,15 @@ pub enum Gauges {
     Used,
 }
 
+/// Which petrol price the fuel app shows next to diesel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Petrol {
+    #[default]
+    E5,
+    E10,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -45,7 +54,38 @@ pub struct Config {
     pub poll_interval_secs: u64,
     pub providers: ProvidersConfig,
     pub display: DisplayConfig,
+    pub fuel: FuelConfig,
     pub updates: UpdatesConfig,
+}
+
+/// The fuel price app on the display (Germany only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FuelConfig {
+    /// The address the user picked; empty = not set up.
+    pub place: String,
+    pub lat: f64,
+    pub lng: f64,
+    pub radius_km: f64,
+    pub petrol: Petrol,
+    /// Personal Tankerkönig key (free, https://onboarding.tankerkoenig.de).
+    pub api_key: String,
+}
+
+impl Default for FuelConfig {
+    fn default() -> Self {
+        Self { place: String::new(), lat: 0.0, lng: 0.0, radius_km: 5.0, petrol: Petrol::E5, api_key: String::new() }
+    }
+}
+
+impl FuelConfig {
+    pub fn has_place(&self) -> bool {
+        !self.place.trim().is_empty() && (self.lat != 0.0 || self.lng != 0.0)
+    }
+
+    pub fn ready(&self) -> bool {
+        self.has_place() && !self.api_key.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -103,6 +143,7 @@ impl Default for Config {
             poll_interval_secs: 180,
             providers: ProvidersConfig::default(),
             display: DisplayConfig::default(),
+            fuel: FuelConfig::default(),
             updates: UpdatesConfig::default(),
         }
     }
@@ -170,6 +211,7 @@ impl Config {
         self.display.brightness = self.display.brightness.max(8);
         self.display.rotation &= 3;
         self.display.idle_timeout_secs = self.display.idle_timeout_secs.clamp(15, 3600);
+        self.fuel.radius_km = if self.fuel.radius_km.is_finite() { self.fuel.radius_km.clamp(1.0, 25.0) } else { 5.0 };
         self
     }
 
@@ -237,6 +279,8 @@ mod tests {
         assert_eq!(cfg.language, Language::En);
         assert_eq!(cfg.theme, Theme::System);
         assert_eq!(cfg.display.gauges, Gauges::Left);
+        assert!(!cfg.fuel.ready());
+        assert_eq!(cfg.fuel.radius_km, 5.0);
     }
 
     #[test]

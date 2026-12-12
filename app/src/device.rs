@@ -59,6 +59,8 @@ pub struct DeviceSettings {
 pub enum Cmd {
     /// Latest usage snapshot (a `state` message without clock fields).
     State(Value),
+    /// Latest fuel prices (a `fuel` message); firmware before 0.1.9 ignores it.
+    Fuel(Value),
     Power(bool),
     /// Power change that must be on the wire before the caller continues (shutdown).
     PowerSync(bool, Sender<()>),
@@ -92,6 +94,7 @@ struct Link {
     rx: Receiver<Cmd>,
     emit: Box<dyn Fn(Event) + Send>,
     state: Option<Value>,
+    fuel: Option<Value>,
     power: bool,
     settings: Option<DeviceSettings>,
     preferred_port: String,
@@ -175,6 +178,7 @@ impl Link {
             rx,
             emit,
             state: None,
+            fuel: None,
             power: true,
             settings: None,
             preferred_port: String::new(),
@@ -189,6 +193,7 @@ impl Link {
     fn absorb(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::State(v) => self.state = Some(v),
+            Cmd::Fuel(v) => self.fuel = Some(v),
             Cmd::Power(on) => self.power = on,
             Cmd::PowerSync(on, ack) => {
                 self.power = on;
@@ -309,6 +314,9 @@ impl Link {
             clock_fields(&mut v);
             let _ = send_line(conn.port.as_mut(), &v);
         }
+        if let Some(fuel) = &self.fuel {
+            let _ = send_line(conn.port.as_mut(), fuel);
+        }
         conn
     }
 
@@ -339,6 +347,10 @@ impl Link {
                     self.state = Some(v.clone());
                     let mut v = v;
                     clock_fields(&mut v);
+                    out.push(v);
+                }
+                Ok(Cmd::Fuel(v)) => {
+                    self.fuel = Some(v.clone());
                     out.push(v);
                 }
                 Ok(Cmd::Power(on)) => {

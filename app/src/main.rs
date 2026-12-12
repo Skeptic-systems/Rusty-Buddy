@@ -7,6 +7,7 @@ mod costs;
 mod device;
 mod engine;
 mod flash;
+mod fuel;
 mod i18n;
 mod icon;
 mod install;
@@ -24,7 +25,7 @@ use std::{fs::File, time::Duration};
 
 fn usage() -> &'static str {
     "rusty-buddy            start the tray app (installs itself on first run)\n\
-     rusty-buddy --settings [--page display|tools|general]   open the settings window\n\
+     rusty-buddy --settings [--page display|tools|fuel|general]   open the settings window\n\
      rusty-buddy --flash PORT   write the display firmware to PORT\n\
      rusty-buddy --probe    print detected tools, their usage and serial ports\n\
      rusty-buddy --costs    print the estimated API cost of the last 30 days\n\
