@@ -214,7 +214,7 @@ int main(int argc, char** argv) {
 
   // fuel app: before the app sent a place, then with prices
   swipe(W / 2, H - 6, H - 120);
-  tap(landscape ? 160 : 176, landscape ? 112 : 175);  // "Fuel" tile
+  tap(landscape ? 160 : 176, landscape ? 112 : 107);  // "Fuel" tile
   snprintf(path, sizeof path, "%s-8a-fuel-empty.ppm", out);
   shot(path);
   {
@@ -278,17 +278,84 @@ int main(int argc, char** argv) {
   shot(path);
   tap(20, 20);  // back
   run(400);
-  tap(W - 29, H - 16);  // trend button
+  tap(W - 73, H - 16);  // trend button (left of the apps button)
   snprintf(path, sizeof path, "%s-8d-trend.ppm", out);
   shot(path);
   tap(20, 20);  // back
   swipe(W / 2, H - 6, H - 120);
   snprintf(path, sizeof path, "%s-8e-launcher-fuel.ppm", out);
   shot(path);
-  tap(landscape ? 58 : 63, landscape ? 112 : 175);  // "Usage" tile: back to the tracker
+  tap(landscape ? 58 : 63, landscape ? 112 : 107);  // "Usage" tile: back to the tracker
   run(400);
 
-  tap(W - 61, H - 13);  // "$" button in the footer
+  // time tracking: empty, customers, running, the customer list, switching, stopping
+  swipe(W / 2, H - 6, H - 120);
+  tap(landscape ? 262 : 63, landscape ? 112 : 219);  // "Time" tile
+  snprintf(path, sizeof path, "%s-9a-time-empty.ppm", out);
+  shot(path);
+  {
+    TimeData& t = g_state.time;
+    t.received = true;
+    const struct {
+      const char* n;
+      int icon, open, today;
+    } cs[] = {{"Acme GmbH", 1, 14 * 3600 + 30 * 60, 2 * 3600 + 10 * 60},
+              {"Bäckerei Huber", 7, 3 * 3600 + 5 * 60, 0},
+              {"Studio Nord", 8, 45 * 60, 45 * 60},
+              {"Waldkita Sonnenschein e.V.", 6, 0, 0},
+              {"Code & Co", 4, 6 * 3600, 0},
+              {"Privat", 3, 20 * 60, 20 * 60},
+              {"Musikschule", 14, 0, 0}};
+    t.count = sizeof cs / sizeof cs[0];
+    for (int i = 0; i < t.count; i++) {
+      snprintf(t.c[i].id, sizeof t.c[i].id, "c%d", i);
+      snprintf(t.c[i].name, sizeof t.c[i].name, "%s", cs[i].n);
+      t.c[i].icon = cs[i].icon;
+      t.c[i].open = cs[i].open;
+      t.c[i].today = cs[i].today;
+      t.c[i].bill_at = 0;
+    }
+    t.c[0].bill_at = now - 9 * 86400;
+    t.c[0].bill_secs = 22 * 3600 + 15 * 60;
+    strcpy(t.last, "c0");
+    ui_on_time();
+  }
+  snprintf(path, sizeof path, "%s-9b-time.ppm", out);
+  shot(path);
+  ui_on_time_action = [](bool start, const char* c) { printf("time %s %s\n", start ? "start" : "stop", c); };
+  const int bx = landscape ? 239 : 120, by = landscape ? 126 : 210;
+  tap(bx, by);  // start
+  for (int i = 0; i < 83; i++) {
+    run(1000);
+    ui_tick();
+  }
+  snprintf(path, sizeof path, "%s-9c-time-running.ppm", out);
+  shot(path);
+  tap(landscape ? 80 : 60, landscape ? 120 : 88);  // the customer card: list
+  snprintf(path, sizeof path, "%s-9d-customers.ppm", out);
+  shot(path);
+  tap(landscape ? 159 : 177, 89);  // second customer
+  snprintf(path, sizeof path, "%s-9e-time-other.ppm", out);
+  shot(path);
+  tap(bx, by);  // start for this one: the first one stops
+  for (int i = 0; i < 12; i++) {
+    run(1000);
+    ui_tick();
+  }
+  tap(bx, by);  // stop
+  run(300);
+  snprintf(path, sizeof path, "%s-9f-time-stopped.ppm", out);
+  shot(path);
+  tap(bx, by);  // start again
+  run(1000);
+  ui_tick();
+  swipe(W / 2, H - 6, H - 120);
+  snprintf(path, sizeof path, "%s-9g-launcher-time.ppm", out);
+  shot(path);
+  tap(landscape ? 58 : 63, landscape ? 112 : 107);  // back to Usage
+  run(400);
+
+  tap(W - 117, H - 16);  // "$" button in the footer (left of refresh and apps)
   snprintf(path, sizeof path, "%s-5-costs.ppm", out);
   shot(path);
   tap(20, 20);  // back

@@ -45,6 +45,11 @@ fn build_menu(s: &TraySummary) -> Menu {
         let _ = menu.append(&MenuItem::new(cost, false, None));
     }
     let _ = menu.append(&MenuItem::new(&s.device_line, false, None));
+    if let Some(t) = &s.time_line {
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&MenuItem::new(t, false, None));
+        let _ = menu.append(&MenuItem::with_id("time-stop", tr(lang, "Stop timer"), true, None));
+    }
     let _ = menu.append(&PredefinedMenuItem::separator());
     if let Some(v) = &s.update {
         let _ = menu.append(&MenuItem::with_id("update", format!("⬆ {} v{v}", tr(lang, "Update available")), true, None));
@@ -147,6 +152,7 @@ pub fn run(open_settings_now: bool) -> ! {
         update: None,
         display_on: true,
         cost_line: None,
+        time_line: None,
     };
 
     event_loop.run(move |event, _, control_flow| {
@@ -194,6 +200,7 @@ pub fn run(open_settings_now: bool) -> ! {
                     "display" => Some(Request::SetDisplay { on: !summary.display_on }),
                     "update" => Some(Request::InstallUpdate),
                     "check-update" => Some(Request::CheckUpdate),
+                    "time-stop" => Some(Request::TimeStop),
                     "quit" => Some(Request::Quit),
                     _ => None,
                 };

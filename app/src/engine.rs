@@ -25,6 +25,7 @@ use crate::{
     platform::PowerEvent,
     providers::{self, FetchError, Provider, Usage},
     status::{DeviceStatus, FlashStatus, FuelStatus, ProviderStatus, Status, UpdateStatus},
+    timesheet::{self, Sheet},
     update,
 };
 
@@ -66,6 +67,8 @@ pub struct TraySummary {
     pub display_on: bool,
     /// "Costs · $231 (30 days)", opens the cost page.
     pub cost_line: Option<String>,
+    /// "⏱ Acme · since 09:12" while a timer runs.
+    pub time_line: Option<String>,
 }
 
 pub enum UiEvent {
@@ -148,6 +151,11 @@ struct Engine {
     map_cache: HashMap<String, Value>,
     /// Live bridge: on until this moment unless the settings window asks again.
     mirror_until: Option<Instant>,
+    // time tracking
+    sheet: Sheet,
+    sheet_mtime: Option<SystemTime>,
+    /// Local day the display's "today" totals belong to.
+    sheet_day: i64,
     // setup
     paired: bool,
     opened_for_setup: bool,
@@ -264,6 +272,9 @@ impl Engine {
             map_tiles: Arc::new(Mutex::new(None)),
             map_cache: HashMap::new(),
             mirror_until: None,
+            sheet: Sheet::load(),
+            sheet_mtime: timesheet::modified(),
+            sheet_day: timesheet::day_start(timesheet::now()),
             paired: paired_marker().exists(),
             opened_for_setup: false,
             opened_for_permission: false,
@@ -304,6 +315,15 @@ impl Engine {
                     self.cfg = Config::load();
                     log::info!("config reloaded");
                     self.apply_config(false);
+                }
+                // Times changed in the settings window or through MCP, or a new day began.
+                let sheet_mtime = timesheet::modified();
+                let day = timesheet::day_start(timesheet::now());
+                if sheet_mtime != self.sheet_mtime || day != self.sheet_day {
+                    self.sheet_mtime = sheet_mtime;
+                    self.sheet_day = day;
+                    self.sheet = Sheet::load();
+                    self.push_time();
                 }
             }
             self.schedule_fetches();
@@ -348,6 +368,7 @@ impl Engine {
             self.fuel_next = Instant::now();
         }
         self.push_fuel();
+        self.push_time();
     }
 
     // ------------------------------------------------------------ messages --
@@ -452,6 +473,8 @@ impl Engine {
                 self.connected_fw = Some(hello.ver.clone());
                 if self.display_latin1() != had_latin1 {
                     self.push_state();
+                    self.push_fuel();
+                    self.push_time();
                 }
                 self.flash.finished_ok = false;
                 if !self.paired {
@@ -473,6 +496,7 @@ impl Engine {
             }
             device::Event::RefreshRequested => self.refresh_all(),
             device::Event::MapRequested { id, w, h } => self.request_map(id, w, h),
+            device::Event::TimeAction { start, customer } => self.time_action(start, &customer, "display"),
             device::Event::Unflashed(ports) => {
                 if !ports.is_empty() && crate::flash::embedded_image().is_some() {
                     if !self.paired && !self.opened_for_setup {
@@ -513,6 +537,7 @@ impl Engine {
             Request::Tap { x, y } => {
                 let _ = self.device.send(device::Cmd::Send(json!({"t": "tap", "x": x, "y": y})));
             }
+            Request::TimeStop => self.time_action(false, "", "app"),
             Request::OpenSettings => (self.ui)(UiEvent::OpenSettings),
             Request::Refresh => self.refresh_all(),
             Request::FlashFirmware { port } => self.start_flash(port),
@@ -959,6 +984,75 @@ impl Engine {
         let _ = self.device.send(device::Cmd::Send(msg));
     }
 
+    // ----------------------------------------------------------------- time --
+    fn time_action(&mut self, start: bool, customer: &str, source: &str) {
+        let at = timesheet::now();
+        let result = Sheet::update(|s| if start { s.start(customer, at, "", source) } else { s.stop(at, None) });
+        match result {
+            Ok(recorded) => {
+                if let Some(e) = recorded {
+                    log::info!("time: recorded {} for {}", timesheet::hm(e.seconds()), e.customer);
+                }
+                log::info!("time: {} {customer}", if start { "start" } else { "stop" });
+            }
+            Err(e) => log::warn!("time: {e:#}"),
+        }
+        self.sheet = Sheet::load();
+        self.sheet_mtime = timesheet::modified();
+        self.push_time();
+    }
+
+    /// The `time` message: customers with their open and today's seconds (finished
+    /// times only; the display adds the running timer itself), and the running timer.
+    fn device_time(&self) -> Value {
+        let latin1 = self.display_latin1();
+        let s = &self.sheet;
+        let now = timesheet::now();
+        let day = timesheet::day_start(now);
+        let mut shown: Vec<&timesheet::Customer> = s.active_customers().collect();
+        // The running and the last customer must be on the display even with many customers.
+        let keep: Vec<&str> = s.running.iter().map(|r| r.customer.as_str()).chain(s.last_customer.as_deref()).collect();
+        for k in keep {
+            if let Some(i) = shown.iter().position(|c| c.id == k)
+                && i >= timesheet::DISPLAY_CUSTOMERS
+            {
+                let c = shown.remove(i);
+                shown.insert(0, c);
+            }
+        }
+        shown.truncate(timesheet::DISPLAY_CUSTOMERS);
+        let customers: Vec<Value> = shown
+            .iter()
+            .map(|c| {
+                let running = s.running.as_ref().filter(|r| r.customer == c.id);
+                let run_open = running.map_or(0, |r| (now - r.start).max(0));
+                let run_today = running.map_or(0, |r| (now - r.start.max(day)).max(0));
+                let name: String = display_text(&c.name, latin1).chars().take(20).collect();
+                let mut v = json!({
+                    "id": c.id,
+                    "n": name,
+                    "i": timesheet::icon_index(&c.icon),
+                    "o": s.open_seconds(&c.id, now) - run_open,
+                    "d": s.seconds_between(Some(&c.id), day, i64::MAX, now) - run_today,
+                });
+                if let Some(b) = s.last_bill(&c.id) {
+                    v["lb"] = json!([b.at, b.billed_seconds]);
+                }
+                v
+            })
+            .collect();
+        json!({
+            "t": "time",
+            "c": customers,
+            "run": s.running.as_ref().map(|r| json!({"c": r.customer, "s": r.start})),
+            "last": s.last_customer.clone().unwrap_or_default(),
+        })
+    }
+
+    fn push_time(&mut self) {
+        let _ = self.device.send(device::Cmd::Time(self.device_time()));
+    }
+
     // ---------------------------------------------------------------- power --
     fn off_reason(&self) -> Option<&'static str> {
         let lang = self.lang();
@@ -1194,6 +1288,13 @@ impl Engine {
             display_on: !self.manual_off,
             cost_line: self.cost_summary.as_ref().filter(|c| !c.is_empty()).map(|c| {
                 format!("{} · {} ({})", tr(lang, "Costs"), crate::settings_ui::usd(c.last(costs::DAYS)), tr(lang, "30 days"))
+            }),
+            time_line: self.sheet.running.as_ref().map(|r| {
+                let name = self.sheet.customer(&r.customer).map_or("?", |c| c.name.as_str());
+                let since = chrono::DateTime::from_timestamp(r.start, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                    .unwrap_or_default();
+                format!("⏱ {name} · {} {since}", tr(lang, "since"))
             }),
         };
         if self.last_summary.as_ref() != Some(&summary) {

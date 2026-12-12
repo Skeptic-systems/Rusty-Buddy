@@ -10,12 +10,16 @@
 //         tracker (Home) is the first app and always the one shown after start.
 // Fuel:   the second app: fuel prices around the user's place, cheapest first, with a
 //         sketched 24-hour curve; its chart button opens the trend page.
+// Time:   the third app: time tracking. Pick a customer, the big button starts and stops
+//         the timer; customers, icons and billing live in the desktop app.
 
 #include "ui.h"
 
 #include <Arduino.h>
 #include <ctype.h>
 #include <math.h>
+
+#include <algorithm>
 
 #include "fonts/fonts.h"
 #include "state.h"
@@ -97,6 +101,17 @@ enum Str {
   S_YOU,
   S_MAP_DRAWING,
   S_MAP_NONE,
+  S_APP_TIME,
+  S_TIME_EMPTY_TITLE,
+  S_TIME_EMPTY_BODY,
+  S_START,
+  S_STOP,
+  S_TODAY_FMT,
+  S_OPEN_FMT,
+  S_CUSTOMERS,
+  S_RUNNING_SINCE,
+  S_NO_APP,
+  S_TIME_TODAY_FMT,
   S_COUNT
 };
 
@@ -155,6 +170,17 @@ static const char* const STR_EN[S_COUNT] = {
     "You",
     "Drawing the map...",
     "No map right now.",
+    "Time",
+    "No customers yet",
+    "Add customers in the Rusty Buddy app under Time.",
+    "Start",
+    "Stop",
+    "Today %s",
+    "Open %s",
+    "Customers",
+    "Running since %s",
+    "App not connected",
+    "Today %s \xC2\xB7 %d customers",
 };
 
 static const char* const STR_DE[S_COUNT] = {
@@ -212,6 +238,17 @@ static const char* const STR_DE[S_COUNT] = {
     "Du",
     "Zeichne die Karte ...",
     "Gerade keine Karte.",
+    "Zeit",
+    "Noch keine Kunden",
+    "Leg Kunden in der Rusty-Buddy-App unter Zeit an.",
+    "Start",
+    "Stopp",
+    "Heute %s",
+    "Offen %s",
+    "Kunden",
+    "Läuft seit %s",
+    "App nicht verbunden",
+    "Heute %s \xC2\xB7 %d Kunden",
 };
 
 static const char* tr(Str s) {
@@ -1732,7 +1769,7 @@ constexpr uint32_t DIESEL = 0xE8B04B;  // yellow, like the nozzle
 
 void (*ui_on_fuel_sort)(FuelSort) = nullptr;
 
-static lv_obj_t* g_app = nullptr;  // the app the launcher returns to (g_home or g_fuel)
+static lv_obj_t* g_app = nullptr;  // the app the launcher returns to (g_home, g_fuel or g_time)
 static lv_obj_t* g_fuel = nullptr;
 static lv_obj_t* g_fuel_sub;
 static lv_obj_t* g_fuel_clock;
@@ -2892,6 +2929,866 @@ void ui_on_map(const MapAnswer& m) {
   lv_obj_invalidate(g_map_overlay);
 }
 
+// ------------------------------------------------------------------- time ---
+// Time tracking. The customer card says who the time is for (tap it to pick another),
+// the big round button starts and stops the timer. The app keeps the records; the
+// display only counts the running timer between messages.
+void (*ui_on_time_action)(bool start, const char* customer) = nullptr;
+
+// The customer icons, shared with the desktop app (one icon per line, see the file).
+static const char* const TIME_ICONS =
+#include "time_icons.inc"
+    ;
+static constexpr int MAX_ICONS = 32;
+static const char* g_icon_cmds[MAX_ICONS];
+static int g_icon_count = 0;
+
+static void icons_init() {
+  const char* p = TIME_ICONS;
+  while (*p && g_icon_count < MAX_ICONS) {
+    while (*p == '\n' || *p == '\r' || *p == ' ') p++;
+    if (!*p) break;
+    const char* eol = strchr(p, '\n');
+    if (!eol) eol = p + strlen(p);
+    if (*p != '#') {
+      const char* colon = (const char*)memchr(p, ':', eol - p);
+      if (colon) g_icon_cmds[g_icon_count++] = colon + 1;
+    }
+    p = eol;
+  }
+}
+
+static void ring(lv_layer_t* layer, lv_point_t c, int32_t r, int32_t w, uint32_t color, lv_opa_t opa) {
+  lv_draw_arc_dsc_t a;
+  lv_draw_arc_dsc_init(&a);
+  a.center = c;
+  a.radius = r;
+  a.width = w;
+  a.start_angle = 0;
+  a.end_angle = 360;
+  a.color = C(color);
+  a.opa = opa;
+  lv_draw_arc(layer, &a);
+}
+
+// Hatching inside a circle: the same slanted strokes as hatch(), cut at the edge.
+static void hatch_disc(lv_layer_t* layer, lv_point_t c, int32_t r, uint32_t color, lv_opa_t opa) {
+  if (r < 2) return;
+  const float s2 = 1.41421356f;
+  const int32_t k0 = c.x + c.y;
+  for (int32_t k = k0 - (int32_t)(r * s2) + 2; k < k0 + (int32_t)(r * s2); k += 5) {
+    const float off = (k - k0) / 2.0f;  // the stroke's point nearest the centre is c + (off, off)
+    const float d2 = (float)r * r - 2 * off * off;
+    if (d2 <= 1) continue;
+    const float h = sqrtf(d2) / s2;
+    draw_line(layer, pt(c.x + off - h, c.y + off + h), pt(c.x + off + h, c.y + off - h), 1, color, opa);
+  }
+}
+
+// Hatching inside a closed shape: each stroke runs between the shape's edges.
+static void hatch_poly(lv_layer_t* layer, const lv_point_t* p, int n, uint32_t color, lv_opa_t opa) {
+  int32_t lo = INT32_MAX, hi = INT32_MIN;
+  for (int i = 0; i < n; i++) {
+    lo = min<int32_t>(lo, p[i].x + p[i].y);
+    hi = max<int32_t>(hi, p[i].x + p[i].y);
+  }
+  for (int32_t k = lo + 3; k < hi; k += 5) {
+    float xs[16];
+    int m = 0;
+    for (int i = 0; i < n && m < 16; i++) {
+      const lv_point_t a = p[i], b = p[(i + 1) % n];
+      const float fa = a.x + a.y - k + 0.25f, fb = b.x + b.y - k + 0.25f;
+      if ((fa < 0) == (fb < 0)) continue;
+      xs[m++] = a.x + (b.x - a.x) * fa / (fa - fb);
+    }
+    std::sort(xs, xs + m);
+    for (int i = 0; i + 1 < m; i += 2) {
+      if (xs[i + 1] - xs[i] < 1.5f) continue;
+      draw_line(layer, pt(xs[i] + 0.7f, k - xs[i] - 0.7f), pt(xs[i + 1] - 0.7f, k - xs[i + 1] + 0.7f), 1, color, opa);
+    }
+  }
+}
+
+// A light wash under a shape: triangles from its middle (fine for the icons' shapes).
+static void tint_poly(lv_layer_t* layer, const lv_point_t* p, int n, uint32_t color, lv_opa_t opa) {
+  float cx = 0, cy = 0;
+  for (int i = 0; i < n; i++) {
+    cx += p[i].x;
+    cy += p[i].y;
+  }
+  cx /= n;
+  cy /= n;
+  lv_draw_triangle_dsc_t d;
+  lv_draw_triangle_dsc_init(&d);
+  d.bg_color = C(color);
+  d.bg_opa = opa;
+  for (int i = 0; i < n; i++) {
+    const lv_point_t a = p[i], b = p[(i + 1) % n];
+    d.p[0].x = (lv_value_precise_t)cx;
+    d.p[0].y = (lv_value_precise_t)cy;
+    d.p[1].x = a.x;
+    d.p[1].y = a.y;
+    d.p[2].x = b.x;
+    d.p[2].y = b.y;
+    lv_draw_triangle(layer, &d);
+  }
+}
+
+// A customer icon (see time_icons.inc) drawn with a pen into `box_a`.
+static void draw_cust_icon(lv_layer_t* layer, const lv_area_t& box_a, int idx, uint32_t color, uint32_t bg) {
+  if (g_icon_count == 0) return;
+  if (idx < 0 || idx >= g_icon_count) idx = 0;
+  const float s = (float)min(lv_area_get_width(&box_a), lv_area_get_height(&box_a));
+  const lv_point_t mid = area_center(box_a);
+  const float ox = mid.x - s / 2, oy = mid.y - s / 2;
+  auto P = [&](int x, int y) { return pt(ox + x * s / 100.0f, oy + y * s / 100.0f); };
+  auto R = [&](int r) { return (int32_t)lroundf(r * s / 100.0f); };
+  const int32_t lw = max<int32_t>(2, lroundf(s / 16));
+  const int32_t rad = max<int32_t>(2, lroundf(s / 12));
+  const uint32_t bright = lv_color_to_u32(lv_color_lighten(C(color), LV_OPA_50)) & 0xFFFFFF;
+  const char* q = g_icon_cmds[idx];
+  while (*q && *q != '\n') {
+    while (*q == ' ') q++;
+    if (!*q || *q == '\n') break;
+    const char op = *q++;
+    int v[40];
+    int n = 0;
+    while (n < 40) {
+      char* end;
+      const long x = strtol(q, &end, 10);
+      if (end == q) break;
+      v[n++] = (int)x;
+      q = end;
+      if (*q != ',') break;
+      q++;
+    }
+    while (*q && *q != ' ' && *q != '\n') q++;
+    switch (op) {
+      case 'L':
+      case 'T':
+        for (int i = 0; i + 3 < n; i += 2) {
+          draw_line(layer, P(v[i], v[i + 1]), P(v[i + 2], v[i + 3]), op == 'T' ? lw * 2 : lw, color, LV_OPA_COVER);
+        }
+        break;
+      case 'P': {
+        lv_point_t pts[20];
+        const int m = min(n / 2, 20);
+        if (m < 3) break;
+        for (int i = 0; i < m; i++) pts[i] = P(v[2 * i], v[2 * i + 1]);
+        tint_poly(layer, pts, m, color, LV_OPA_20);
+        hatch_poly(layer, pts, m, color, LV_OPA_60);
+        for (int i = 0; i < m; i++) draw_line(layer, pts[i], pts[(i + 1) % m], lw, color, LV_OPA_COVER);
+        break;
+      }
+      case 'F':
+      case 'W': {
+        if (n < 4) break;
+        const lv_point_t a = P(v[0], v[1]), b = P(v[2], v[3]);
+        const lv_area_t bx = {a.x, a.y, b.x, b.y};
+        if (op == 'W') {
+          draw_box(layer, bx, max<int32_t>(1, rad / 2), bg, LV_OPA_COVER, max<int32_t>(1, lw - 1), color);
+          break;
+        }
+        draw_box(layer, bx, rad, color, LV_OPA_20, 0, 0);
+        hatch(layer, {bx.x1 + lw, bx.y1 + lw, bx.x2 - lw, bx.y2 - lw}, color, LV_OPA_60);
+        draw_box(layer, bx, rad, color, LV_OPA_TRANSP, lw, color);
+        draw_line(layer, {bx.x1 + rad, bx.y1 + lw / 2}, {bx.x2 - rad, bx.y1 + lw / 2}, lw, bright, LV_OPA_COVER);
+        break;
+      }
+      case 'O':
+      case 'B':
+      case 'C':
+      case 'D': {
+        if (n < 3) break;
+        const lv_point_t c = P(v[0], v[1]);
+        const int32_t r = max<int32_t>(2, R(v[2]));
+        if (op == 'D') {
+          draw_disc(layer, c, r, color, LV_OPA_COVER);
+        } else if (op == 'B') {
+          draw_disc(layer, c, r, bg, LV_OPA_COVER);
+          ring(layer, c, r + lw / 2, lw, color, LV_OPA_COVER);
+        } else {
+          if (op == 'O') {
+            draw_disc(layer, c, r, color, LV_OPA_20);
+            hatch_disc(layer, c, r - lw, color, LV_OPA_60);
+          }
+          ring(layer, c, r + lw / 2, lw, color, LV_OPA_COVER);
+        }
+        break;
+      }
+      case 'A': {
+        if (n < 5) break;
+        lv_draw_arc_dsc_t a;
+        lv_draw_arc_dsc_init(&a);
+        a.center = P(v[0], v[1]);
+        a.radius = R(v[2]) + lw / 2;
+        a.width = lw;
+        a.start_angle = v[4] - v[3] >= 360 ? 0 : v[3] % 360;
+        a.end_angle = v[4] - v[3] >= 360 ? 360 : v[4] % 360;
+        a.color = C(color);
+        a.rounded = 1;
+        lv_draw_arc(layer, &a);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+// The Time app's logo: a stopwatch drawn with a pen, hatched rim, a clean face with
+// marks, the hand at `hand_deg` (clockwise from 12) and the crown on top.
+static void draw_stopwatch(lv_layer_t* layer, const lv_area_t& box_a, uint32_t color, uint32_t bg, int hand_deg = 60) {
+  const float s = (float)min(lv_area_get_width(&box_a), lv_area_get_height(&box_a));
+  const lv_point_t mid = area_center(box_a);
+  const float ox = mid.x - s / 2, oy = mid.y - s / 2;
+  auto P = [&](float x, float y) { return pt(ox + x * s, oy + y * s); };
+  const int32_t lw = max<int32_t>(2, lroundf(s / 16));
+  const lv_point_t c = P(0.5f, 0.57f);
+  const int32_t r = lroundf(s * 0.36f);
+  // crown and side button
+  draw_line(layer, P(0.5f, 0.21f), P(0.5f, 0.13f), lw, color, LV_OPA_COVER);
+  draw_line(layer, P(0.40f, 0.10f), P(0.60f, 0.10f), lw + 1, color, LV_OPA_COVER);
+  draw_line(layer, polar(c, r + lw, 315), polar(c, r + lw + lroundf(s * 0.07f), 315), lw + 1, color, LV_OPA_COVER);
+  // body: hatched rim, clean face
+  draw_disc(layer, c, r, color, LV_OPA_20);
+  hatch_disc(layer, c, r - lw, color, LV_OPA_60);
+  const int32_t face = lroundf(r * 0.74f);
+  draw_disc(layer, c, face, bg, LV_OPA_COVER);
+  ring(layer, c, r + lw / 2, lw, color, LV_OPA_COVER);
+  ring(layer, c, face, max<int32_t>(1, lw - 1), color, LV_OPA_COVER);
+  for (int i = 0; i < 12; i += 3) {
+    draw_line(layer, polar(c, face - 2, i * 30 + 270), polar(c, face - 2 - max<int32_t>(2, face / 4), i * 30 + 270), 1,
+              color, LV_OPA_COVER);
+  }
+  draw_line(layer, c, polar(c, face - lw - 1, (hand_deg + 270) % 360), lw, color, LV_OPA_COVER);
+  draw_disc(layer, c, lw, color, LV_OPA_COVER);
+}
+
+static lv_obj_t* g_time = nullptr;
+static lv_obj_t* g_time_sub;
+static lv_obj_t* g_time_clock;
+static lv_obj_t* g_time_icon;
+static lv_obj_t* g_time_name;
+static lv_obj_t* g_time_today;
+static lv_obj_t* g_time_open;
+static lv_obj_t* g_time_bill;
+static lv_obj_t* g_time_btn;
+static lv_obj_t* g_time_empty;
+static lv_obj_t* g_time_link_dot;
+static lv_obj_t* g_time_status;
+static lv_obj_t* g_time_toast;
+static lv_obj_t* g_picker = nullptr;
+static lv_timer_t* g_picker_timeout = nullptr;
+static char g_sel_id[16] = "";       // the customer picked on the display, empty = follow the app
+static uint32_t g_no_app_until = 0;  // tick until which the footer says the app is missing
+
+static int time_find(const char* id) {
+  if (!id[0]) return -1;
+  for (int i = 0; i < g_state.time.count; i++) {
+    if (!strcmp(g_state.time.c[i].id, id)) return i;
+  }
+  return -1;
+}
+
+// The customer the screen is about: picked here, else the running one, else the last one.
+static int time_selected() {
+  const TimeData& t = g_state.time;
+  if (t.count == 0) return -1;
+  int i = time_find(g_sel_id);
+  if (i < 0) i = time_find(t.run_id);
+  if (i < 0) i = time_find(t.last);
+  return i < 0 ? 0 : i;
+}
+
+static bool time_running(int i) {
+  const TimeData& t = g_state.time;
+  return i >= 0 && t.run_id[0] && !strcmp(t.c[i].id, t.run_id);
+}
+
+static int64_t time_elapsed() {
+  const TimeData& t = g_state.time;
+  if (!t.run_id[0] || !g_state.clock_valid) return 0;
+  return max<int64_t>(0, now_unix() - t.run_start);
+}
+
+static int64_t local_midnight(int64_t t) {
+  const int64_t local = t + g_state.tz_offset;
+  return t - (((local % 86400) + 86400) % 86400);
+}
+
+static int64_t running_today() {
+  if (!time_elapsed()) return 0;
+  const int64_t now = now_unix();
+  return max<int64_t>(0, now - max<int64_t>(g_state.time.run_start, local_midnight(now)));
+}
+
+static int64_t cust_open(int i) { return g_state.time.c[i].open + (time_running(i) ? time_elapsed() : 0); }
+static int64_t cust_today(int i) { return g_state.time.c[i].today + (time_running(i) ? running_today() : 0); }
+
+// "2:05 h"
+static void fmt_hm(int64_t secs, char* out, size_t n) {
+  const int64_t m = max<int64_t>(0, secs) / 60;
+  snprintf(out, n, "%d:%02d h", (int)(m / 60), (int)(m % 60));
+}
+
+// "1:02:03"
+static void fmt_hms(int64_t secs, char* out, size_t n) {
+  secs = max<int64_t>(0, secs);
+  snprintf(out, n, "%d:%02d:%02d", (int)(secs / 3600), (int)(secs / 60 % 60), (int)(secs % 60));
+}
+
+// "12.12." or "Dec 12" for a unix time, in local time.
+static void fmt_date(int64_t t, char* out, size_t n) {
+  const int64_t local = t + g_state.tz_offset;
+  int64_t days = local / 86400;
+  if (local % 86400 < 0) days--;
+  // days since 1970 to a civil date (H. Hinnant)
+  days += 719468;
+  const int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+  const unsigned doe = (unsigned)(days - era * 146097);
+  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const unsigned mp = (5 * doy + 2) / 153;
+  const unsigned d = doy - (153 * mp + 2) / 5 + 1;
+  const unsigned m = mp < 10 ? mp + 3 : mp - 9;
+  static const char* const MON[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  if (g_state.lang == Lang::De) {
+    snprintf(out, n, "%02u.%02u.", d, m);
+  } else {
+    snprintf(out, n, "%s %u", MON[(m - 1) % 12], d);
+  }
+}
+
+// The running timer goes into the totals (the app answers with the same a moment later).
+static void time_fold_running() {
+  TimeData& t = g_state.time;
+  const int i = time_find(t.run_id);
+  if (i >= 0) {
+    t.c[i].open += (int32_t)time_elapsed();
+    t.c[i].today += (int32_t)running_today();
+  }
+  t.run_id[0] = 0;
+  t.run_start = 0;
+}
+
+static void cust_icon_draw_cb(lv_event_t* e) {
+  lv_obj_t* o = (lv_obj_t*)lv_event_get_target(e);
+  const int idx = (int)(intptr_t)lv_obj_get_user_data(o);
+  if (idx < 0) return;
+  lv_area_t a;
+  lv_obj_get_coords(o, &a);
+  const int32_t k = lv_area_get_width(&a) / 6;
+  draw_cust_icon(lv_event_get_layer(e), {a.x1 + k, a.y1 + k, a.x2 - k, a.y2 - k}, idx, pal::PEACH, 0x2E2219);
+}
+
+// A customer's icon on the warm square of the launcher tiles. User data: the icon number.
+static lv_obj_t* cust_icon(lv_obj_t* parent, int size, int idx) {
+  lv_obj_t* icon = box(parent);
+  lv_obj_set_size(icon, size, size);
+  lv_obj_set_style_radius(icon, size / 4, 0);
+  lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(icon, C(0x4A3426), 0);
+  lv_obj_set_style_bg_grad_color(icon, C(0x2A1F18), 0);
+  lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
+  lv_obj_set_style_border_width(icon, 1, 0);
+  lv_obj_set_style_border_color(icon, C(0x5A4232), 0);
+  lv_obj_set_user_data(icon, (void*)(intptr_t)idx);
+  lv_obj_add_event_cb(icon, cust_icon_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+  return icon;
+}
+
+// The big button: a hatched dial around the middle. Idle it shows a drawn play
+// triangle; running, a hand sweeps the band once a minute and the time counts up.
+static void time_btn_draw_cb(lv_event_t* e) {
+  lv_obj_t* obj = (lv_obj_t*)lv_event_get_target(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords(obj, &a);
+  const lv_point_t c = area_center(a);
+  const int32_t R = lv_area_get_width(&a) / 2;
+  const int sel = time_selected();
+  if (sel < 0) return;
+  const bool run = time_running(sel);
+  const uint32_t col = run ? pal::GREEN : pal::PEACH;
+  const uint32_t bright = lv_color_to_u32(lv_color_lighten(C(col), LV_OPA_40)) & 0xFFFFFF;
+  const int32_t r = R - 7;  // outer edge of the band
+  const int32_t bw = max<int32_t>(9, R / 6);
+  const int64_t el = run ? time_elapsed() : 0;
+  const int32_t sweep = run ? (int32_t)(el % 60) * 6 : 360;
+
+  // band: a light wash with pen hatching, strong where the hand has been
+  ring(layer, c, r, bw, col, LV_OPA_20);
+  for (int32_t deg = 0; deg < 360; deg += 7) {
+    const bool done = !run || ((deg + 90) % 360) <= sweep;
+    draw_line(layer, polar(c, r - 2, deg + 4), polar(c, r - bw + 2, deg), 1, col, done ? LV_OPA_80 : LV_OPA_30);
+  }
+  ring(layer, c, r, 2, bright, LV_OPA_COVER);
+  ring(layer, c, r - bw + 2, 2, col, run ? LV_OPA_COVER : LV_OPA_70);
+  if (run) {
+    // marks every 5 seconds, the sweep so far and a knob at its end
+    for (int i = 0; i < 12; i++) {
+      draw_line(layer, polar(c, r - bw - 3, i * 30), polar(c, r - bw - (i % 3 ? 6 : 9), i * 30), i % 3 ? 1 : 2,
+                pal::MUTED, LV_OPA_COVER);
+    }
+    if (sweep > 2) draw_arc(layer, c, r, bw, 270, 270 + sweep, col, LV_OPA_70, false);
+    const lv_point_t knob = polar(c, r - bw / 2, (270 + sweep) % 360);
+    draw_disc(layer, knob, bw / 2 + 4, col, LV_OPA_30);
+    draw_disc(layer, knob, bw / 2 + 1, col, LV_OPA_COVER);
+    draw_disc(layer, knob, 2, pal::TEXT, LV_OPA_COVER);
+
+    char t[16];
+    fmt_hms(el, t, sizeof t);
+    const lv_font_t* big = R >= 66 ? &rb_font_28 : &rb_font_20;
+    const int32_t hb = lv_font_get_line_height(big);
+    draw_text(layer, {a.x1, c.y - hb / 2 - 8, a.x2, c.y + hb / 2 - 8}, t, big, pal::TEXT, LV_OPA_COVER,
+              LV_TEXT_ALIGN_CENTER);
+    // stop: a small square drawn with a pen, then the word
+    const int32_t y = c.y + hb / 2 + 2;
+    const int32_t tw = text_w(tr(S_STOP), &rb_font_14);
+    const int32_t x = c.x - (tw + 16) / 2;
+    draw_box(layer, {x, y + 4, x + 9, y + 13}, 2, pal::RED, LV_OPA_40, 2, pal::RED);
+    draw_text(layer, {x + 16, y, x + 16 + tw + 2, y + 18}, tr(S_STOP), &rb_font_14, pal::MUTED);
+  } else {
+    // play: a hatched triangle with a pen outline, a little right of centre
+    const int32_t h = R * 30 / 100;
+    const lv_point_t tri[3] = {
+        {c.x - h * 6 / 10, c.y - h - 6}, {c.x + h * 9 / 10, c.y - 6}, {c.x - h * 6 / 10, c.y + h - 6}};
+    tint_poly(layer, tri, 3, col, LV_OPA_30);
+    hatch_poly(layer, tri, 3, col, LV_OPA_70);
+    for (int i = 0; i < 3; i++) draw_line(layer, tri[i], tri[(i + 1) % 3], 3, col, LV_OPA_COVER);
+    draw_text(layer, {a.x1, c.y + h + 2, a.x2, c.y + h + 22}, tr(S_START), &rb_font_16, pal::TEXT, LV_OPA_COVER,
+              LV_TEXT_ALIGN_CENTER);
+  }
+}
+
+static void time_tick();
+
+// "+0:42 h" floats up from the button when a time was recorded.
+static int32_t g_toast_y = 0;
+static void time_toast(int64_t secs) {
+  char t[24], hm[16];
+  if (secs < 60) {
+    snprintf(hm, sizeof hm, "%d s", (int)secs);
+  } else {
+    fmt_hm(secs, hm, sizeof hm);
+  }
+  snprintf(t, sizeof t, "+%s", hm);
+  lv_label_set_text(g_time_toast, t);
+  lv_obj_remove_flag(g_time_toast, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_update_layout(g_time);
+  lv_area_t b;
+  lv_obj_get_coords(g_time_btn, &b);
+  g_toast_y = b.y1 + lv_area_get_height(&b) / 2 - 12;
+  lv_obj_set_pos(g_time_toast, (b.x1 + b.x2) / 2 - lv_obj_get_width(g_time_toast) / 2, g_toast_y);
+  lv_anim_t an;
+  lv_anim_init(&an);
+  lv_anim_set_var(&an, g_time_toast);
+  lv_anim_set_values(&an, 0, 100);
+  lv_anim_set_duration(&an, 1600);
+  lv_anim_set_path_cb(&an, lv_anim_path_ease_out);
+  lv_anim_set_exec_cb(&an, [](void* o, int32_t v) {
+    lv_obj_set_y((lv_obj_t*)o, g_toast_y - v * 44 / 100);
+    lv_obj_set_style_opa((lv_obj_t*)o, v < 60 ? LV_OPA_COVER : (lv_opa_t)(255 - (v - 60) * 255 / 40), 0);
+  });
+  lv_anim_set_completed_cb(&an, [](lv_anim_t* x) { lv_obj_add_flag((lv_obj_t*)x->var, LV_OBJ_FLAG_HIDDEN); });
+  lv_anim_start(&an);
+}
+
+static void time_btn_clicked_cb(lv_event_t*) {
+  const int sel = time_selected();
+  if (sel < 0) return;
+  if (g_link != LinkState::Connected || !ui_on_time_action) {
+    // Nobody to write the time down: say so rather than count into the void.
+    g_no_app_until = lv_tick_get() + 3000;
+    time_tick();
+    return;
+  }
+  TimeData& t = g_state.time;
+  snprintf(g_sel_id, sizeof g_sel_id, "%s", t.c[sel].id);
+  if (time_running(sel)) {
+    const int64_t el = time_elapsed();
+    time_fold_running();
+    ui_on_time_action(false, "");
+    if (el >= 5) time_toast(el);
+  } else {
+    time_fold_running();
+    snprintf(t.run_id, sizeof t.run_id, "%s", t.c[sel].id);
+    snprintf(t.last, sizeof t.last, "%s", t.c[sel].id);
+    t.run_start = now_unix();
+    ui_on_time_action(true, t.c[sel].id);
+  }
+  ui_on_time();
+}
+
+static void open_picker();
+
+static void stopwatch_logo_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  draw_stopwatch(lv_event_get_layer(e), a, pal::PEACH, pal::BG, (int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void build_time() {
+  g_time = lv_obj_create(nullptr);
+  lv_obj_remove_style_all(g_time);
+  lv_obj_set_style_bg_opa(g_time, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(g_time, C(pal::BG), 0);
+  lv_obj_set_flex_flow(g_time, LV_FLEX_FLOW_COLUMN);
+  lv_obj_remove_flag(g_time, LV_OBJ_FLAG_SCROLLABLE);
+
+  // header: logo, title and today's total, clock
+  lv_obj_t* header = box(g_time);
+  lv_obj_set_size(header, LV_PCT(100), HEADER_H);
+  lv_obj_set_style_pad_hor(header, 10, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(header, 8, 0);
+  lv_obj_t* logo = box(header);
+  lv_obj_set_size(logo, 30, 30);
+  lv_obj_add_event_cb(logo, stopwatch_logo_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)60);
+  lv_obj_t* titles = box(header);
+  lv_obj_set_flex_grow(titles, 1);
+  lv_obj_set_height(titles, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(titles, LV_FLEX_FLOW_COLUMN);
+  label(titles, &rb_font_14, pal::TEXT, tr(S_APP_TIME));
+  g_time_sub = label(titles, &rb_font_12, pal::MUTED);
+  lv_obj_set_width(g_time_sub, LV_PCT(100));
+  lv_label_set_long_mode(g_time_sub, LV_LABEL_LONG_DOT);
+  g_time_clock = label(header, &rb_font_20, pal::TEXT, "--:--");
+
+  // body: the customer card and the big button, side by side or stacked
+  lv_obj_t* body = box(g_time);
+  lv_obj_set_width(body, LV_PCT(100));
+  lv_obj_set_flex_grow(body, 1);
+  lv_obj_set_style_pad_hor(body, 8, 0);
+  lv_obj_set_style_pad_ver(body, g_landscape ? 6 : 4, 0);
+  lv_obj_set_style_pad_gap(body, 8, 0);
+  lv_obj_set_flex_flow(body, g_landscape ? LV_FLEX_FLOW_ROW : LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(body, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+  const int btn = g_landscape ? 146 : 150;
+  lv_obj_t* card = lv_obj_create(body);
+  lv_obj_remove_style_all(card);
+  lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(card, C(pal::CARD), 0);
+  lv_obj_set_style_bg_color(card, C(0x30271F), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(card, 1, 0);
+  lv_obj_set_style_border_color(card, C(pal::CARD_EDGE), 0);
+  lv_obj_set_style_radius(card, 14, 0);
+  lv_obj_set_style_pad_all(card, 8, 0);
+  lv_obj_set_style_pad_gap(card, g_landscape ? 2 : 10, 0);
+  lv_obj_add_event_cb(card, [](lv_event_t*) { open_picker(); }, LV_EVENT_CLICKED, nullptr);
+  if (g_landscape) {
+    lv_obj_set_flex_grow(card, 1);
+    lv_obj_set_height(card, LV_PCT(100));
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+  } else {
+    lv_obj_set_size(card, LV_PCT(100), 80);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  }
+  // icon, and a chevron that says "tap to switch"
+  lv_obj_t* top = box(card);
+  lv_obj_set_size(top, g_landscape ? LV_PCT(100) : LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(top, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+  g_time_icon = cust_icon(top, g_landscape ? 42 : 52, -1);
+  lv_obj_t* text = card;
+  if (!g_landscape) {
+    text = box(card);
+    lv_obj_set_flex_grow(text, 1);
+    lv_obj_set_height(text, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(text, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(text, 1, 0);
+  }
+  g_time_name = label(text, &rb_font_16, pal::TEXT);
+  lv_obj_set_width(g_time_name, LV_PCT(100));
+  lv_label_set_long_mode(g_time_name, LV_LABEL_LONG_DOT);
+  if (g_landscape) lv_obj_set_style_margin_top(g_time_name, 4, 0);
+  g_time_today = label(text, &rb_font_12, pal::MUTED);
+  g_time_open = label(text, &rb_font_12, pal::TEXT);
+  g_time_bill = label(text, &rb_font_12, pal::FAINT);
+  for (lv_obj_t* l : {g_time_today, g_time_open, g_time_bill}) {
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+  }
+  label(g_landscape ? top : card, &rb_font_14, pal::FAINT, LV_SYMBOL_RIGHT);
+
+  lv_obj_t* holder = box(body);
+  if (g_landscape) {
+    lv_obj_set_size(holder, btn, btn);
+  } else {
+    lv_obj_set_width(holder, LV_PCT(100));
+    lv_obj_set_flex_grow(holder, 1);
+  }
+  g_time_btn = lv_obj_create(holder);
+  lv_obj_remove_style_all(g_time_btn);
+  lv_obj_remove_flag(g_time_btn, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(g_time_btn, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_size(g_time_btn, btn, btn);
+  lv_obj_center(g_time_btn);
+  lv_obj_set_style_radius(g_time_btn, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_opa(g_time_btn, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(g_time_btn, C(pal::CARD), 0);
+  lv_obj_set_style_bg_color(g_time_btn, C(0x3A2C22), LV_STATE_PRESSED);
+  lv_obj_set_style_border_width(g_time_btn, 1, 0);
+  lv_obj_set_style_border_color(g_time_btn, C(pal::CARD_EDGE), 0);
+  lv_obj_add_event_cb(g_time_btn, time_btn_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+  lv_obj_add_event_cb(g_time_btn, time_btn_clicked_cb, LV_EVENT_CLICKED, nullptr);
+
+  g_time_toast = label(g_time, &rb_font_20, pal::GREEN, "");
+  lv_obj_add_flag(g_time_toast, LV_OBJ_FLAG_FLOATING);
+  lv_obj_add_flag(g_time_toast, LV_OBJ_FLAG_HIDDEN);
+
+  // empty state over the body
+  g_time_empty = box(g_time);
+  lv_obj_add_flag(g_time_empty, LV_OBJ_FLAG_FLOATING);
+  lv_obj_set_size(g_time_empty, LV_PCT(100), g_h - HEADER_H - FOOTER_H);
+  lv_obj_set_pos(g_time_empty, 0, HEADER_H);
+  lv_obj_set_style_bg_opa(g_time_empty, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(g_time_empty, C(pal::BG), 0);
+  lv_obj_set_style_pad_hor(g_time_empty, 16, 0);
+  lv_obj_set_flex_flow(g_time_empty, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_flex_align(g_time_empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_row(g_time_empty, 6, 0);
+  lv_obj_t* big = box(g_time_empty);
+  lv_obj_set_size(big, 64, 64);
+  lv_obj_add_event_cb(big, stopwatch_logo_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)100);
+  label(g_time_empty, &rb_font_20, pal::PEACH, tr(S_TIME_EMPTY_TITLE));
+  lv_obj_t* eb = label(g_time_empty, &rb_font_14, pal::MUTED, tr(S_TIME_EMPTY_BODY));
+  lv_obj_set_width(eb, LV_PCT(100));
+  lv_label_set_long_mode(eb, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(eb, LV_TEXT_ALIGN_CENTER, 0);
+
+  // footer
+  lv_obj_t* footer = box(g_time);
+  lv_obj_set_size(footer, LV_PCT(100), FOOTER_H);
+  lv_obj_set_style_pad_hor(footer, 10, 0);
+  lv_obj_set_flex_flow(footer, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(footer, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(footer, 6, 0);
+  g_time_link_dot = dot(footer, 7, pal::FAINT);
+  g_time_status = label(footer, &rb_font_12, pal::MUTED);
+  lv_obj_set_flex_grow(g_time_status, 1);
+  lv_label_set_long_mode(g_time_status, LV_LABEL_LONG_DOT);
+  apps_button(footer);
+}
+
+static void time_tick() {
+  if (!g_time) return;
+  lv_label_set_text(g_time_clock, lv_label_get_text(g_clock));
+  const TimeData& t = g_state.time;
+  char buf[64], hm[16];
+  int64_t today = 0;
+  for (int i = 0; i < t.count; i++) today += cust_today(i);
+  fmt_hm(today, hm, sizeof hm);
+  snprintf(buf, sizeof buf, tr(S_TIME_TODAY_FMT), hm, t.count);
+  lv_label_set_text(g_time_sub, t.count ? buf : "");
+
+  const int sel = time_selected();
+  if (sel >= 0) {
+    fmt_hm(cust_today(sel), hm, sizeof hm);
+    snprintf(buf, sizeof buf, tr(S_TODAY_FMT), hm);
+    lv_label_set_text(g_time_today, buf);
+    fmt_hm(cust_open(sel), hm, sizeof hm);
+    snprintf(buf, sizeof buf, tr(S_OPEN_FMT), hm);
+    lv_label_set_text(g_time_open, buf);
+    lv_obj_set_style_text_color(g_time_open, C(time_running(sel) ? pal::GREEN : pal::TEXT), 0);
+    if (t.c[sel].bill_at > 0) {
+      char date[16], when[40];
+      fmt_date(t.c[sel].bill_at, date, sizeof date);
+      fmt_hm(t.c[sel].bill_secs, hm, sizeof hm);
+      // the last bill: a tick, its day and what it counted
+      snprintf(when, sizeof when, LV_SYMBOL_OK " %s \xC2\xB7 %s", date, hm);
+      lv_label_set_text(g_time_bill, when);
+    } else {
+      lv_label_set_text(g_time_bill, "");
+    }
+    if (t.run_id[0]) lv_obj_invalidate(g_time_btn);
+  }
+
+  // footer: a problem first, else what runs, else the link
+  if (g_no_app_until && (int32_t)(g_no_app_until - lv_tick_get()) > 0) {
+    lv_label_set_text(g_time_status, tr(S_NO_APP));
+    lv_obj_set_style_text_color(g_time_status, C(pal::RED), 0);
+  } else if (t.run_id[0] && g_state.clock_valid) {
+    char at[12];
+    fmt_clock(t.run_start, at, sizeof at);
+    snprintf(buf, sizeof buf, tr(S_RUNNING_SINCE), at);
+    const int r = time_find(t.run_id);
+    if (r >= 0 && r != sel) {
+      char line[72];
+      snprintf(line, sizeof line, "%s \xC2\xB7 %s", t.c[r].name, buf);
+      lv_label_set_text(g_time_status, line);
+    } else {
+      lv_label_set_text(g_time_status, buf);
+    }
+    lv_obj_set_style_text_color(g_time_status, C(pal::GREEN), 0);
+  } else {
+    lv_label_set_text(g_time_status, lv_label_get_text(g_link_label));
+    lv_obj_set_style_text_color(g_time_status, C(pal::MUTED), 0);
+  }
+}
+
+// ------------------------------------------------------------ customer list --
+static void close_picker() {
+  if (!g_picker) return;
+  if (g_picker_timeout) {
+    lv_timer_delete(g_picker_timeout);
+    g_picker_timeout = nullptr;
+  }
+  lv_obj_t* old = g_picker;
+  g_picker = nullptr;
+  lv_screen_load_anim(g_time, LV_SCR_LOAD_ANIM_MOVE_BOTTOM, 180, 0, false);
+  lv_obj_delete_delayed(old, 250);
+}
+
+// The tile of the shown customer gets the wavy pen line, a running one a green light.
+static void picker_tile_draw_cb(lv_event_t* e) {
+  const int i = (int)(intptr_t)lv_event_get_user_data(e);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  if (time_running(i)) {
+    const lv_point_t p = {a.x2 - 10, a.y1 + 10};
+    draw_disc(layer, p, 7, pal::GREEN, LV_OPA_30);
+    draw_disc(layer, p, 4, pal::GREEN, LV_OPA_COVER);
+  }
+  if (i == time_selected()) {
+    const int32_t cx = (a.x1 + a.x2) / 2, y = a.y2 - 6;
+    lv_point_t prev = {cx - 17, y};
+    for (int32_t x = cx - 14; x <= cx + 17; x += 3) {
+      const lv_point_t q = pt((float)x, y + sinf((x - cx) * 0.45f) * 1.3f);
+      draw_line(layer, prev, q, 2, pal::PEACH, LV_OPA_COVER);
+      prev = q;
+    }
+  }
+}
+
+static void build_picker() {
+  const TimeData& t = g_state.time;
+  lv_obj_t* scr = plain_screen();
+  lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
+
+  lv_obj_t* header = box(scr);
+  lv_obj_set_size(header, LV_PCT(100), 40);
+  lv_obj_set_style_pad_hor(header, 8, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(header, 8, 0);
+  icon_button(header, 40, 32, &rb_font_16, pal::TEXT, LV_SYMBOL_LEFT, [](lv_event_t*) { close_picker(); });
+  lv_obj_t* title = label(header, &rb_font_20, pal::TEXT, tr(S_CUSTOMERS));
+  lv_obj_set_flex_grow(title, 1);
+  char buf[16];
+  snprintf(buf, sizeof buf, "%d", t.count);
+  label(header, &rb_font_12, pal::MUTED, buf);
+
+  lv_obj_t* grid = box(scr);
+  lv_obj_set_width(grid, LV_PCT(100));
+  lv_obj_set_flex_grow(grid, 1);
+  lv_obj_set_style_pad_hor(grid, 10, 0);
+  lv_obj_set_style_pad_bottom(grid, 10, 0);
+  lv_obj_set_style_pad_gap(grid, 8, 0);
+  lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
+  lv_obj_add_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(grid, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_scroll_dir(grid, LV_DIR_VER);
+  lv_obj_set_scrollbar_mode(grid, LV_SCROLLBAR_MODE_ACTIVE);
+  const int cols = g_landscape ? 3 : 2;
+  const int tw = (g_w - 20 - 8 * (cols - 1)) / cols;
+  for (int i = 0; i < t.count; i++) {
+    lv_obj_t* tile = lv_obj_create(grid);
+    lv_obj_remove_style_all(tile);
+    lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(tile, tw, 100);
+    lv_obj_set_style_radius(tile, 10, 0);
+    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(tile, C(pal::CARD), 0);
+    lv_obj_set_style_bg_color(tile, C(pal::CARD_EDGE), LV_STATE_PRESSED);
+    lv_obj_set_style_border_width(tile, 1, 0);
+    lv_obj_set_style_border_color(tile, C(pal::CARD_EDGE), 0);
+    lv_obj_set_style_pad_hor(tile, 4, 0);
+    lv_obj_set_style_pad_row(tile, 3, 0);
+    lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_add_event_cb(tile, picker_tile_draw_cb, LV_EVENT_DRAW_MAIN_END, (void*)(intptr_t)i);
+    lv_obj_add_event_cb(
+        tile,
+        [](lv_event_t* e) {
+          const int i = (int)(intptr_t)lv_event_get_user_data(e);
+          if (i < g_state.time.count) snprintf(g_sel_id, sizeof g_sel_id, "%s", g_state.time.c[i].id);
+          close_picker();
+          ui_on_time();
+        },
+        LV_EVENT_CLICKED, (void*)(intptr_t)i);
+    cust_icon(tile, 40, t.c[i].icon);
+    lv_obj_t* name = label(tile, &rb_font_14, pal::TEXT, t.c[i].name);
+    lv_obj_set_size(name, LV_PCT(100), 18);
+    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+    char hm[16];
+    fmt_hm(cust_open(i), hm, sizeof hm);
+    lv_obj_t* open = label(tile, &rb_font_12, time_running(i) ? pal::GREEN : pal::MUTED, hm);
+    lv_obj_set_style_margin_bottom(open, 7, 0);
+  }
+
+  lv_obj_t* old = g_picker;
+  g_picker = scr;
+  lv_screen_load_anim(scr, old ? LV_SCR_LOAD_ANIM_NONE : LV_SCR_LOAD_ANIM_MOVE_TOP, old ? 0 : 180, 0, false);
+  if (old) lv_obj_delete_delayed(old, 100);
+}
+
+static void open_picker() {
+  if (g_state.time.count == 0) return;
+  build_picker();
+  if (g_picker_timeout) lv_timer_delete(g_picker_timeout);
+  g_picker_timeout = lv_timer_create([](lv_timer_t*) { close_picker(); }, 45000, nullptr);
+  lv_timer_set_repeat_count(g_picker_timeout, 1);
+  lv_timer_set_auto_delete(g_picker_timeout, false);
+}
+
+void ui_on_time() {
+  if (!g_time) return;
+  const TimeData& t = g_state.time;
+  if (t.count > 0) {
+    lv_obj_add_flag(g_time_empty, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_remove_flag(g_time_empty, LV_OBJ_FLAG_HIDDEN);
+    if (g_picker) close_picker();
+  }
+  // a customer deleted in the app is no longer picked
+  if (g_sel_id[0] && time_find(g_sel_id) < 0) g_sel_id[0] = 0;
+  const int sel = time_selected();
+  lv_obj_set_user_data(g_time_icon, (void*)(intptr_t)(sel >= 0 ? t.c[sel].icon : -1));
+  lv_obj_invalidate(g_time_icon);
+  lv_label_set_text(g_time_name, sel >= 0 ? t.c[sel].name : "");
+  lv_obj_invalidate(g_time_btn);
+  if (g_picker && lv_screen_active() == g_picker) build_picker();
+  time_tick();
+}
+
+static void stopwatch_icon_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const lv_area_t in = {a.x1 + 9, a.y1 + 8, a.x2 - 9, a.y2 - 10};
+  draw_stopwatch(lv_event_get_layer(e), in, pal::PEACH, 0x2E2219);
+}
+
+// Launcher tile of the Time app: a green light while a timer runs.
+static void time_tile_draw_cb(lv_event_t* e) {
+  if (!g_state.time.run_id[0]) return;
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const lv_point_t p = {a.x2 - 11, a.y1 + 11};
+  draw_disc(lv_event_get_layer(e), p, 7, pal::GREEN, LV_OPA_30);
+  draw_disc(lv_event_get_layer(e), p, 4, pal::GREEN, LV_OPA_COVER);
+}
+
 // -------------------------------------------------------------- launcher ---
 static lv_obj_t* g_launcher = nullptr;
 static lv_obj_t* g_launcher_clock = nullptr;
@@ -3021,13 +3918,15 @@ static void build_launcher() {
 
   const int cols = g_landscape ? 3 : 2;
   const int tw = (g_w - 24 - 10 * (cols - 1)) / cols;
-  const int th = g_landscape ? 112 : 116;
+  const int th = g_landscape ? 112 : 102;
 
   app_entry(grid, tw, th, tracker_icon_draw_cb, tr(S_APP_TRACKER), &g_home);
   app_entry(grid, tw, th, pump_icon_draw_cb, tr(S_APP_FUEL), &g_fuel);
+  lv_obj_t* time_tile = app_entry(grid, tw, th, stopwatch_icon_draw_cb, tr(S_APP_TIME), &g_time);
+  lv_obj_add_event_cb(time_tile, time_tile_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
 
-  // room for the next apps
-  for (int i = 2; i < cols; i++) {
+  // room for the next apps: fill the last row
+  for (int i = 3; i % cols; i++) {
     lv_obj_t* slot = app_tile(grid, tw, th);
     lv_obj_add_event_cb(slot, slot_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
   }
@@ -3227,8 +4126,10 @@ void ui_init(bool landscape, bool paired) {
   lv_display_t* d = lv_display_get_default();
   g_w = lv_display_get_horizontal_resolution(d);
   g_h = lv_display_get_vertical_resolution(d);
+  icons_init();
   build_home();
   build_fuel();
+  build_time();
   g_app = g_home;
   build_launcher();
   build_search();
@@ -3247,6 +4148,7 @@ void ui_init(bool landscape, bool paired) {
   }
   ui_set_link(LinkState::Waiting);
   ui_on_fuel();
+  ui_on_time();
   ui_tick();
 }
 
@@ -3303,6 +4205,7 @@ void ui_tick() {
   lv_label_set_text(g_updated, buf);
   if (g_launcher_clock) lv_label_set_text(g_launcher_clock, lv_label_get_text(g_clock));
   fuel_tick();
+  time_tick();
 }
 
 void ui_set_link(LinkState link) {
@@ -3321,6 +4224,7 @@ void ui_set_link(LinkState link) {
   }
   lv_obj_set_style_bg_color(g_link_dot, C(color), 0);
   if (g_fuel_link_dot) lv_obj_set_style_bg_color(g_fuel_link_dot, C(color), 0);
+  if (g_time_link_dot) lv_obj_set_style_bg_color(g_time_link_dot, C(color), 0);
   lv_label_set_text(g_link_label, tr(text));
   refresh_mood();
   if (link == LinkState::Connected) play_found();
