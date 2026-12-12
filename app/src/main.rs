@@ -13,6 +13,8 @@ mod icon;
 mod install;
 mod ipc;
 mod logging;
+mod map;
+mod mirror;
 mod paths;
 mod platform;
 mod providers;

@@ -29,14 +29,12 @@ pub struct Status {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FuelStatus {
-    /// Place and key are set; prices are being read.
+    /// A place is set; prices are being read.
     pub active: bool,
     pub loading: bool,
     /// Stations within the radius at the last reading.
     pub stations: usize,
     pub error: Option<String>,
-    /// The Tankerkönig key was refused.
-    pub key_refused: bool,
     pub updated_at: Option<i64>,
 }
 

@@ -32,6 +32,13 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Error" => "Fehler",
         // settings window
         "Display" => "Display",
+        "Live view" => "Live-Ansicht",
+        "Live bridge" => "Live-Bridge",
+        "Shows here what the display shows right now. Click the picture to tap the display." => {
+            "Zeigt hier, was gerade auf dem Display zu sehen ist. Ein Klick aufs Bild tippt aufs Display."
+        }
+        "The display is not connected." => "Das Display ist nicht verbunden.",
+        "Waiting for the display…" => "Warte aufs Display …",
         "General" => "Allgemein",
         "Firmware" => "Firmware",
         "Update firmware" => "Firmware aktualisieren",
@@ -151,8 +158,6 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "Fuel" => "Tanken",
         "Fuel prices" => "Spritpreise",
         "Pick your place below." => "Wähle unten deinen Standort.",
-        "Add your free price key below." => "Trag unten deinen kostenlosen Preis-Schlüssel ein.",
-        "The price key was not accepted." => "Der Preis-Schlüssel wurde nicht angenommen.",
         "No prices right now" => "Gerade keine Preise",
         "Reading prices…" => "Lese Preise…",
         "No station within this radius." => "Keine Tankstelle in diesem Umkreis.",
@@ -169,25 +174,13 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "The display shows diesel and this petrol for the stations around you." => {
             "Das Display zeigt Diesel und diese Benzinsorte für die Tankstellen um dich herum."
         }
-        "Price key" => "Preis-Schlüssel",
-        "Hide" => "Verbergen",
-        "Show" => "Zeigen",
-        "Get a free key" => "Kostenlosen Schlüssel holen",
-        "It arrives by email within minutes." => "Er kommt in wenigen Minuten per Mail.",
-        "Prices come from the German Markttransparenzstelle für Kraftstoffe through Tankerkönig (CC BY 4.0). Germany only." => {
-            "Die Preise kommen von der Markttransparenzstelle für Kraftstoffe über Tankerkönig (CC BY 4.0). Nur Deutschland."
-        }
         "Street, number, town" => "Straße, Hausnummer, Ort",
         "The address search is not reachable right now." => "Die Adresssuche ist gerade nicht erreichbar.",
         "No address found. Try the street with the town." => "Keine Adresse gefunden. Versuch es mit Straße und Ort.",
         "Type your address; pick it from the list." => "Tipp deine Adresse ein und wähl sie aus der Liste.",
-        "API key missing" => "Schlüssel fehlt",
-        "API key refused" => "Schlüssel ungültig",
         "No station nearby" => "Keine Tankstelle",
-        "Demo prices" => "Demo-Preise",
-        "Test key: the prices are only examples. Get your own key below." => {
-            "Test-Schlüssel: Die Preise sind nur Beispiele. Hol dir unten einen eigenen Schlüssel."
-        }
+        "No account or key needed. Germany only." => "Kein Konto und kein Schlüssel nötig. Nur Deutschland.",
+        "Prices:" => "Preise:",
         _ => en,
     }
 }

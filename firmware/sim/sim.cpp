@@ -12,6 +12,34 @@
 
 AppState g_state;
 
+// The display asks the app for a station map; the sim answers from sim/map-<w>x<h>.txt
+// (first line "hx hy sx sy mpx", second line the line string).
+static char map_id[40];
+static int map_w, map_h;
+static void map_request(const char* id, int w, int h) {
+  snprintf(map_id, sizeof map_id, "%s", id);
+  map_w = w;
+  map_h = h;
+  printf("map request %s %dx%d\n", id, w, h);
+}
+static void map_answer() {
+  char path[64];
+  snprintf(path, sizeof path, "map-%dx%d.txt", map_w, map_h);
+  FILE* f = fopen(path, "rb");
+  if (!f) {
+    printf("no %s\n", path);
+    return;
+  }
+  static char lines[16384];
+  int hx, hy, sx, sy, mpx;
+  if (fscanf(f, "%d %d %d %d %d ", &hx, &hy, &sx, &sy, &mpx) == 5 && fgets(lines, sizeof lines, f)) {
+    lines[strcspn(lines, "\r\n")] = 0;
+    MapAnswer m = {map_id, "", (int16_t)hx, (int16_t)hy, (int16_t)sx, (int16_t)sy, mpx, lines};
+    ui_on_map(m);
+  }
+  fclose(f);
+}
+
 static uint32_t g_ms = 0;
 uint32_t millis() { return g_ms; }
 
@@ -212,6 +240,7 @@ int main(int argc, char** argv) {
               {"Tankstelle Müller Söhne", "Lochhausener Str. 21", 44, true, 1679, 0}};
     f.count = sizeof st / sizeof st[0];
     for (int i = 0; i < f.count; i++) {
+      snprintf(f.st[i].id, sizeof f.st[i].id, "st-%d", i);
       strcpy(f.st[i].name, st[i].n);
       strcpy(f.st[i].street, st[i].a);
       f.st[i].dist = st[i].d;
@@ -234,6 +263,21 @@ int main(int argc, char** argv) {
   tap(W * 3 / 4, 72);  // Diesel tile: sort by diesel
   snprintf(path, sizeof path, "%s-8c-fuel-diesel.ppm", out);
   shot(path);
+  // a station's sketch map: waiting, half drawn, done
+  ui_on_map_request = map_request;
+  tap(60, landscape ? 120 : 128);  // first row
+  snprintf(path, sizeof path, "%s-8f-map-wait.ppm", out);
+  shot(path);
+  map_answer();
+  run(300);
+  lv_refr_now(nullptr);
+  snprintf(path, sizeof path, "%s-8g-map-drawing.ppm", out);
+  shot(path);
+  run(2000);
+  snprintf(path, sizeof path, "%s-8h-map.ppm", out);
+  shot(path);
+  tap(20, 20);  // back
+  run(400);
   tap(W - 29, H - 16);  // trend button
   snprintf(path, sizeof path, "%s-8d-trend.ppm", out);
   shot(path);

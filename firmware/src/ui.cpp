@@ -5,7 +5,8 @@
 // Home:   header (buddy + mood + clock), one card per provider, footer (link, costs, refresh)
 // Detail: tap a card to see every limit window of that provider with its reset time.
 // Costs:  the "$" button: estimated API value per day for the last two weeks.
-// Apps:   swipe up from the bottom edge of an app: a launcher with one tile per app. The usage
+// Apps:   the apps button in an app's footer (or a swipe up from the bottom edge): a launcher
+//         with one tile per app. The usage
 //         tracker (Home) is the first app and always the one shown after start.
 // Fuel:   the second app: fuel prices around the user's place, cheapest first, with a
 //         sketched 24-hour curve; its chart button opens the trend page.
@@ -92,6 +93,10 @@ enum Str {
   S_TREND,
   S_TREND_EMPTY,
   S_LOW_AT,
+  S_OPEN,
+  S_YOU,
+  S_MAP_DRAWING,
+  S_MAP_NONE,
   S_COUNT
 };
 
@@ -146,6 +151,10 @@ static const char* const STR_EN[S_COUNT] = {
     "Price trend",
     "The curve fills up over the day.",
     "low %s",
+    "open",
+    "You",
+    "Drawing the map...",
+    "No map right now.",
 };
 
 static const char* const STR_DE[S_COUNT] = {
@@ -199,6 +208,10 @@ static const char* const STR_DE[S_COUNT] = {
     "Preisverlauf",
     "Die Kurve füllt sich im Lauf des Tages.",
     "tief %s",
+    "offen",
+    "Du",
+    "Zeichne die Karte ...",
+    "Gerade keine Karte.",
 };
 
 static const char* tr(Str s) {
@@ -1177,6 +1190,28 @@ static void refresh_mood() {
   lv_label_set_text(g_mood_label, mood_text(m));
 }
 
+static void open_launcher();
+
+// Four little rounded squares drawn with a pen: the button that opens the app overview.
+static void apps_glyph_draw_cb(lv_event_t* e) {
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  lv_layer_t* layer = lv_event_get_layer(e);
+  const lv_point_t c = area_center(a);
+  for (int i = 0; i < 4; i++) {
+    const int32_t x = c.x + (i % 2 ? 1 : -8), y = c.y + (i / 2 ? 1 : -8);
+    const bool lit = i == 0;  // one app is open: its square is filled
+    draw_box(layer, {x, y, x + 6, y + 6}, 2, pal::PEACH, lit ? LV_OPA_COVER : LV_OPA_TRANSP, lit ? 0 : 2, pal::PEACH);
+  }
+}
+
+// The footer button that opens the app overview (the swipe up from the edge still works).
+static lv_obj_t* apps_button(lv_obj_t* footer) {
+  lv_obj_t* b = icon_button(footer, 38, 28, &rb_font_14, pal::PEACH, "", [](lv_event_t*) { open_launcher(); });
+  lv_obj_add_event_cb(b, apps_glyph_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
+  return b;
+}
+
 static void build_home() {
   g_home = lv_obj_create(nullptr);
   lv_obj_remove_style_all(g_home);
@@ -1249,20 +1284,17 @@ static void build_home() {
   lv_obj_set_flex_grow(g_updated, 1);
   lv_obj_set_style_text_align(g_updated, LV_TEXT_ALIGN_RIGHT, 0);
   lv_label_set_long_mode(g_updated, LV_LABEL_LONG_DOT);
+  // portrait: three footer buttons leave no room; the cards show the age of their data
+  if (!g_landscape) {
+    lv_obj_add_flag(g_updated, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_flex_grow(g_link_label, 1);  // keeps the buttons on the right
+  }
 
   g_cost_btn = icon_button(footer, 38, 28, &rb_font_16, pal::PEACH, "$",
                            [](lv_event_t*) { open_costs(); });
   lv_obj_add_flag(g_cost_btn, LV_OBJ_FLAG_HIDDEN);
   icon_button(footer, 38, 28, &rb_font_14, pal::MUTED, LV_SYMBOL_REFRESH, refresh_clicked_cb);
-
-  // Handle at the bottom edge: swipe up for the app launcher.
-  lv_obj_t* handle = box(g_home);
-  lv_obj_add_flag(handle, LV_OBJ_FLAG_FLOATING);
-  lv_obj_set_size(handle, 40, 3);
-  lv_obj_set_style_radius(handle, 2, 0);
-  lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(handle, C(pal::FAINT), 0);
-  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, -2);
+  apps_button(footer);
 }
 
 // ----------------------------------------------------------------- detail ---
@@ -2054,6 +2086,7 @@ static void trend_glyph_draw_cb(lv_event_t* e) {
 }
 
 static void open_trend();
+static void open_station(int slot);
 
 static void build_fuel() {
   g_fuel = lv_obj_create(nullptr);
@@ -2124,6 +2157,12 @@ static void build_fuel() {
     lv_obj_set_size(r, LV_PCT(100), FUEL_ROW_H);
     lv_obj_add_flag(r, LV_OBJ_FLAG_SNAPPABLE);
     lv_obj_add_event_cb(r, fuel_row_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)i);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_radius(r, 6, 0);
+    lv_obj_set_style_bg_color(r, C(pal::CARD), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(r, [](lv_event_t* e) { open_station((int)(intptr_t)lv_event_get_user_data(e)); },
+                        LV_EVENT_CLICKED, (void*)(intptr_t)i);
     lv_obj_add_flag(r, LV_OBJ_FLAG_HIDDEN);
     g_fuel_rows[i] = r;
   }
@@ -2161,14 +2200,7 @@ static void build_fuel() {
   lv_label_set_long_mode(g_fuel_updated, LV_LABEL_LONG_DOT);
   g_fuel_trend_btn = icon_button(footer, 38, 28, &rb_font_14, pal::PEACH, "", [](lv_event_t*) { open_trend(); });
   lv_obj_add_event_cb(g_fuel_trend_btn, trend_glyph_draw_cb, LV_EVENT_DRAW_MAIN_END, nullptr);
-
-  lv_obj_t* handle = box(g_fuel);
-  lv_obj_add_flag(handle, LV_OBJ_FLAG_FLOATING);
-  lv_obj_set_size(handle, 40, 3);
-  lv_obj_set_style_radius(handle, 2, 0);
-  lv_obj_set_style_bg_opa(handle, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(handle, C(pal::FAINT), 0);
-  lv_obj_align(handle, LV_ALIGN_BOTTOM_MID, 0, -2);
+  apps_button(footer);
 }
 
 static void fuel_tick() {
@@ -2343,7 +2375,7 @@ static void build_trend() {
     }
     label(item, &rb_font_12, k == f.sort ? pal::TEXT : pal::MUTED, line);
   }
-  lv_obj_t* src = label(scr, &rb_font_12, pal::FAINT, "MTS-K / Tankerk\xC3\xB6nig");
+  lv_obj_t* src = label(scr, &rb_font_12, pal::FAINT, "MTS-K \xC2\xB7 Tankerk\xC3\xB6nig \xC2\xB7 TankPuls");
   lv_obj_add_flag(src, LV_OBJ_FLAG_FLOATING);
   lv_obj_align(src, LV_ALIGN_TOP_RIGHT, -10, 42);
 
@@ -2409,6 +2441,455 @@ void ui_on_fuel() {
   }
   if (g_trend) build_trend();
   fuel_tick();
+}
+
+// ------------------------------------------------------------ station map ---
+// A tap on a station opens its sketch map: the roads, rivers and parks between your
+// place and the station, drawn in by a pen, a dashed way from "you" to the pump, a
+// scale bar and the prices. The app does the geography and sends pixel lines
+// ("map" message); the display only draws them.
+void (*ui_on_map_request)(const char* id, int w, int h) = nullptr;
+
+namespace mappal {
+constexpr uint32_t PAPER = 0x231D18;
+constexpr uint32_t MINOR = 0x463B32;
+constexpr uint32_t TERTIARY = 0x7A6C60;
+constexpr uint32_t MAIN = 0xCDB596;
+constexpr uint32_t MOTORWAY = 0xE8956A;
+constexpr uint32_t RAIL = 0x8A7C70;
+constexpr uint32_t WATER = 0x76A9D6;
+constexpr uint32_t PARK = 0x6FA67C;
+}  // namespace mappal
+
+static lv_obj_t* g_station = nullptr;
+static lv_obj_t* g_map_canvas = nullptr;
+static lv_obj_t* g_map_overlay = nullptr;
+static lv_obj_t* g_map_note = nullptr;  // "drawing the map..." or the error
+static lv_draw_buf_t* g_map_buf = nullptr;
+static lv_timer_t* g_map_pen = nullptr;
+static lv_timer_t* g_station_timeout = nullptr;
+static lv_timer_t* g_map_wait = nullptr;
+static Station g_map_st;  // a copy: new prices must not swap the station under the finger
+static int32_t g_map_w = 0, g_map_h = 0;
+static char* g_map_lines = nullptr;
+static size_t g_map_len = 0, g_map_pos = 0;
+static int g_map_kind = 3;
+static bool g_map_have_prev = false;
+static lv_point_t g_map_prev;
+static float g_rail_carry = 0;
+static int g_map_points = 0, g_map_drawn = 0;
+static bool g_map_ready = false;  // markers known
+static lv_point_t g_map_home, g_map_spot;
+static int32_t g_map_mpx = 0;  // metres per 100 px
+
+static int map_digit(char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '-') return 62;
+  if (c == '_') return 63;
+  return 0;
+}
+
+static void map_style(int kind, uint32_t& color, int32_t& w, lv_opa_t& opa) {
+  opa = LV_OPA_COVER;
+  switch (kind) {
+    case 0: color = mappal::MOTORWAY; w = 4; break;
+    case 1: color = mappal::MAIN; w = 3; break;
+    case 2: color = mappal::TERTIARY; w = 2; break;
+    case 4: color = mappal::RAIL; w = 1; break;
+    case 5: color = mappal::WATER; w = 2; opa = LV_OPA_80; break;
+    case 6: color = mappal::PARK; w = 1; opa = LV_OPA_70; break;
+    default: color = mappal::MINOR; w = 1; break;
+  }
+}
+
+// One stroke of the pen. Rails get their sleepers, every 6 px across the line.
+static void map_segment(lv_layer_t* layer, lv_point_t a, lv_point_t b) {
+  uint32_t color;
+  int32_t w;
+  lv_opa_t opa;
+  map_style(g_map_kind, color, w, opa);
+  draw_line(layer, a, b, w, color, opa);
+  if (g_map_kind == 4) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.5f) return;
+    float t = 6.0f - g_rail_carry;
+    for (; t <= len; t += 6.0f) {
+      const float x = a.x + dx * t / len, y = a.y + dy * t / len, nx = -dy / len * 2.5f, ny = dx / len * 2.5f;
+      draw_line(layer, pt(x - nx, y - ny), pt(x + nx, y + ny), 1, color, opa);
+    }
+    g_rail_carry = len - (t - 6.0f);
+  }
+}
+
+// Draws the next `budget` points of the line string into the canvas.
+static void map_pen_step(int budget) {
+  if (!g_map_canvas || !g_map_lines) return;
+  lv_layer_t layer;
+  lv_canvas_init_layer(g_map_canvas, &layer);
+  const char* s = g_map_lines;
+  while (budget > 0 && g_map_pos < g_map_len) {
+    const char c = s[g_map_pos];
+    if (c == '.') {
+      g_map_pos++;
+      g_map_have_prev = false;
+      continue;
+    }
+    if (!g_map_have_prev && c >= '0' && c <= '9' && (g_map_pos == 0 || s[g_map_pos - 1] == '.')) {
+      g_map_kind = c - '0';
+      g_rail_carry = 0;
+      g_map_pos++;
+      continue;
+    }
+    if (g_map_pos + 4 > g_map_len) {
+      g_map_pos = g_map_len;
+      break;
+    }
+    const lv_point_t p = {map_digit(s[g_map_pos]) * 64 + map_digit(s[g_map_pos + 1]) - 64,
+                          map_digit(s[g_map_pos + 2]) * 64 + map_digit(s[g_map_pos + 3]) - 64};
+    g_map_pos += 4;
+    if (g_map_have_prev) map_segment(&layer, g_map_prev, p);
+    g_map_prev = p;
+    g_map_have_prev = true;
+    g_map_drawn++;
+    budget--;
+  }
+  lv_canvas_finish_layer(g_map_canvas, &layer);
+  if (g_map_overlay) lv_obj_invalidate(g_map_overlay);
+}
+
+// Distance for the scale bar: a round number between about 40 and 90 px.
+static void map_scale(int32_t& px, char* text, size_t n) {
+  static const int steps[] = {50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000};
+  int m = steps[0];
+  for (int s : steps) {
+    if ((int64_t)s * 100 / max<int32_t>(1, g_map_mpx) > 90) break;
+    m = s;
+  }
+  px = (int32_t)((int64_t)m * 100 / max<int32_t>(1, g_map_mpx));
+  if (m >= 1000) {
+    if (m % 1000) {
+      snprintf(text, n, "%d%c%d km", m / 1000, g_state.lang == Lang::De ? ',' : '.', (m % 1000) / 100);
+    } else {
+      snprintf(text, n, "%d km", m / 1000);
+    }
+  } else {
+    snprintf(text, n, "%d m", m);
+  }
+}
+
+// Little house for "you": walls, roof, door, drawn with the pen.
+static void draw_house(lv_layer_t* layer, lv_point_t c, uint32_t color) {
+  draw_disc(layer, c, 13, mappal::PAPER, LV_OPA_80);
+  const lv_area_t walls = {c.x - 6, c.y - 2, c.x + 6, c.y + 8};
+  draw_box(layer, walls, 1, pal::BG, LV_OPA_COVER, 2, color);
+  draw_line(layer, {c.x - 9, c.y}, {c.x, c.y - 9}, 2, color, LV_OPA_COVER);
+  draw_line(layer, {c.x, c.y - 9}, {c.x + 9, c.y}, 2, color, LV_OPA_COVER);
+  draw_line(layer, {c.x, c.y + 3}, {c.x, c.y + 7}, 3, color, LV_OPA_COVER);
+}
+
+// A text on a small dark pill, kept inside `bounds`; placed above `at`, or below when
+// there is no room. Returns its area.
+static lv_area_t map_tag(lv_layer_t* layer, const lv_area_t& bounds, lv_point_t at, int32_t gap, const char* t,
+                         uint32_t color) {
+  const int32_t w = text_w(t, &rb_font_12) + 12, h = 18;
+  int32_t x = max(bounds.x1 + 2, min(at.x - w / 2, bounds.x2 - 2 - w));
+  int32_t y = at.y - gap - h;
+  if (y < bounds.y1 + 2) y = at.y + gap;
+  const lv_area_t r = {x, y, x + w - 1, y + h - 1};
+  draw_box(layer, r, 6, pal::BG, LV_OPA_90, 1, pal::CARD_EDGE);
+  draw_text(layer, {x + 6, y + 2, r.x2 - 4, r.y2}, t, &rb_font_12, color);
+  return r;
+}
+
+static void map_overlay_draw_cb(lv_event_t* e) {
+  if (!g_map_ready) return;
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const lv_point_t home = {a.x1 + g_map_home.x, a.y1 + g_map_home.y};
+  const lv_point_t spot = {a.x1 + g_map_spot.x, a.y1 + g_map_spot.y};
+  const float progress = g_map_points ? min(1.0f, (float)g_map_drawn / g_map_points) : 1.0f;
+
+  // the way there, dashed by hand, growing with the drawing
+  {
+    const float dx = spot.x - home.x, dy = spot.y - home.y, len = sqrtf(dx * dx + dy * dy) * progress;
+    const float full = sqrtf(dx * dx + dy * dy);
+    if (full > 1) {
+      for (float t = 12; t < len - 10; t += 9) {
+        const float t2 = min(t + 5, len - 10);
+        draw_line(layer, pt(home.x + dx * t / full, home.y + dy * t / full),
+                  pt(home.x + dx * t2 / full, home.y + dy * t2 / full), 2, pal::TEXT, LV_OPA_COVER);
+      }
+    }
+  }
+
+  // compass and scale, top right and bottom left
+  const lv_point_t n = {a.x2 - 16, a.y1 + 22};
+  draw_box(layer, {n.x - 11, n.y - 13, n.x + 11, n.y + 24}, 8, pal::BG, LV_OPA_70, 0, 0);
+  draw_line(layer, {n.x, n.y + 8}, {n.x, n.y - 8}, 2, pal::MUTED, LV_OPA_COVER);
+  draw_line(layer, {n.x - 4, n.y - 4}, {n.x, n.y - 9}, 2, pal::MUTED, LV_OPA_COVER);
+  draw_line(layer, {n.x + 4, n.y - 4}, {n.x, n.y - 9}, 2, pal::MUTED, LV_OPA_COVER);
+  draw_text(layer, {n.x - 10, n.y + 9, n.x + 10, n.y + 24}, "N", &rb_font_12, pal::MUTED, LV_OPA_COVER,
+            LV_TEXT_ALIGN_CENTER);
+  if (g_map_mpx > 0) {
+    int32_t px;
+    char t[16];
+    map_scale(px, t, sizeof t);
+    const int32_t x = a.x1 + 10, y = a.y2 - 10;
+    const int32_t tw = text_w(t, &rb_font_12);
+    draw_box(layer, {x - 4, y - 20, x + tw + 4, y - 5}, 5, pal::BG, LV_OPA_70, 0, 0);
+    draw_line(layer, {x, y}, {x + px, y}, 5, pal::BG, LV_OPA_70);
+    draw_line(layer, {x, y}, {x + px, y}, 2, pal::TEXT, LV_OPA_COVER);
+    draw_line(layer, {x, y - 4}, {x, y + 1}, 2, pal::TEXT, LV_OPA_COVER);
+    draw_line(layer, {x + px, y - 4}, {x + px, y + 1}, 2, pal::TEXT, LV_OPA_COVER);
+    draw_text(layer, {x, y - 20, x + 80, y - 5}, t, &rb_font_12, pal::TEXT);
+  }
+  {
+    const char* osm = "\xC2\xA9 OpenStreetMap";
+    const int32_t ow = text_w(osm, &rb_font_12);
+    draw_box(layer, {a.x2 - ow - 10, a.y2 - 16, a.x2 + 6, a.y2 + 6}, 6, pal::BG, LV_OPA_70, 0, 0);
+    draw_text(layer, {a.x2 - ow - 5, a.y2 - 15, a.x2, a.y2}, osm, &rb_font_12, pal::MUTED);
+  }
+
+  // you, and the station ringed by hand with its name on a tag
+  draw_house(layer, home, pal::TEXT);
+  draw_disc(layer, spot, 7, pal::PEACH, LV_OPA_COVER);
+  draw_disc(layer, spot, 3, pal::BG, LV_OPA_COVER);
+  pen_loop(layer, spot, 13, 12, pal::PEACH, 2);
+  const lv_area_t tag = map_tag(layer, a, spot, 16, g_map_st.name, pal::TEXT);
+  // "you" beside the house, on the side away from the station
+  const int32_t yw = text_w(tr(S_YOU), &rb_font_12) + 12;
+  const int32_t away = spot.x >= home.x ? home.x - 16 - yw : home.x + 16;
+  const int32_t toward = spot.x >= home.x ? home.x + 16 : home.x - 16 - yw;
+  const lv_area_t spots[] = {{away, home.y - 9, away + yw - 1, home.y + 8},
+                             {toward, home.y - 9, toward + yw - 1, home.y + 8},
+                             {home.x - yw / 2, home.y - 34, home.x - yw / 2 + yw - 1, home.y - 17}};
+  for (const lv_area_t& you : spots) {
+    const bool overlap = you.x1 <= tag.x2 && tag.x1 <= you.x2 && you.y1 <= tag.y2 && tag.y1 <= you.y2;
+    if (overlap || you.x1 <= a.x1 || you.x2 >= a.x2 || you.y1 <= a.y1 || you.y2 >= a.y2) continue;
+    draw_box(layer, you, 6, pal::BG, LV_OPA_90, 1, pal::CARD_EDGE);
+    draw_text(layer, {you.x1 + 6, you.y1 + 1, you.x2, you.y2}, tr(S_YOU), &rb_font_12, pal::MUTED);
+    break;
+  }
+}
+
+static void close_station() {
+  if (!g_station) return;
+  for (lv_timer_t** t : {&g_map_pen, &g_station_timeout, &g_map_wait}) {
+    if (*t) {
+      lv_timer_delete(*t);
+      *t = nullptr;
+    }
+  }
+  lv_obj_t* old = g_station;
+  g_station = nullptr;
+  g_map_canvas = nullptr;
+  g_map_overlay = nullptr;
+  g_map_note = nullptr;
+  if (g_map_lines) {
+    lv_free(g_map_lines);
+    g_map_lines = nullptr;
+  }
+  g_map_ready = false;
+  lv_screen_load_anim(g_fuel, LV_SCR_LOAD_ANIM_MOVE_RIGHT, 180, 0, false);
+  lv_obj_delete_delayed(old, 250);  // the canvas frees its buffer when it goes
+}
+
+static void map_note(const char* text, uint32_t color) {
+  if (!g_map_note) return;
+  lv_label_set_text(g_map_note, text);
+  lv_obj_set_style_text_color(g_map_note, C(color), 0);
+  if (text[0]) {
+    lv_obj_remove_flag(g_map_note, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    lv_obj_add_flag(g_map_note, LV_OBJ_FLAG_HIDDEN);
+  }
+}
+
+// One price with its fuel's dot, for the strip under the map.
+static void station_price_draw_cb(lv_event_t* e) {
+  lv_layer_t* layer = lv_event_get_layer(e);
+  lv_area_t a;
+  lv_obj_get_coords((lv_obj_t*)lv_event_get_target(e), &a);
+  const FuelSort k = (FuelSort)(intptr_t)lv_event_get_user_data(e);
+  const int cy = (a.y1 + a.y2) / 2;
+  char name[16];
+  fuel_name(k, name, sizeof name);
+  draw_disc(layer, {a.x1 + 4, a.y1 + 8}, 4, fuel_color(k), LV_OPA_COVER);
+  draw_text(layer, {a.x1 + 12, a.y1, a.x2, a.y1 + 15}, name, &rb_font_12, pal::MUTED);
+  draw_price(layer, a.x1 + 1, cy + 8, st_price(g_map_st, k), &rb_font_16, &rb_font_12,
+             g_map_st.open ? pal::TEXT : pal::MUTED, false);
+}
+
+static void open_station(int slot) {
+  const FuelData& f = g_state.fuel;
+  if (slot < 0 || slot >= f.count) return;
+  g_map_st = f.st[g_fuel_order[slot]];
+  if (g_station) close_station();
+
+  lv_obj_t* scr = plain_screen();
+  lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
+  lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_event_cb(scr, [](lv_event_t*) { close_station(); }, LV_EVENT_CLICKED, nullptr);
+
+  // header: back, name, distance
+  lv_obj_t* header = box(scr);
+  lv_obj_set_size(header, LV_PCT(100), 44);
+  lv_obj_set_style_pad_hor(header, 8, 0);
+  lv_obj_set_flex_flow(header, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(header, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(header, 8, 0);
+  icon_button(header, 40, 32, &rb_font_16, pal::TEXT, LV_SYMBOL_LEFT, [](lv_event_t*) { close_station(); });
+  lv_obj_t* titles = box(header);
+  lv_obj_set_flex_grow(titles, 1);
+  lv_obj_set_height(titles, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(titles, LV_FLEX_FLOW_COLUMN);
+  lv_obj_t* title = label(titles, &rb_font_16, pal::TEXT, g_map_st.name);
+  lv_obj_set_width(title, LV_PCT(100));
+  lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
+  lv_obj_t* street = label(titles, &rb_font_12, pal::MUTED, g_map_st.street);
+  lv_obj_set_width(street, LV_PCT(100));
+  lv_label_set_long_mode(street, LV_LABEL_LONG_DOT);
+  char buf[64];
+  const char sep = g_state.lang == Lang::De ? ',' : '.';
+  snprintf(buf, sizeof buf, "%d%c%d km", g_map_st.dist / 10, sep, g_map_st.dist % 10);
+
+  // the map: a canvas the pen draws into, markers on a layer above
+  lv_obj_t* card = box(scr);
+  lv_obj_set_width(card, LV_PCT(100));
+  lv_obj_set_flex_grow(card, 1);
+  lv_obj_set_style_pad_hor(card, 8, 0);
+  lv_obj_t* frame = box(card);
+  lv_obj_set_size(frame, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_style_radius(frame, 10, 0);
+  lv_obj_set_style_clip_corner(frame, true, 0);
+  lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(frame, C(mappal::PAPER), 0);
+  lv_obj_set_style_border_width(frame, 1, 0);
+  lv_obj_set_style_border_color(frame, C(pal::CARD_EDGE), 0);
+  lv_obj_set_style_border_post(frame, true, 0);
+
+  // under the map: street and state, both prices
+  lv_obj_t* strip = box(scr);
+  lv_obj_set_size(strip, LV_PCT(100), 42);
+  lv_obj_set_style_pad_hor(strip, 12, 0);
+  lv_obj_set_flex_flow(strip, LV_FLEX_FLOW_ROW);
+  lv_obj_set_flex_align(strip, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+  lv_obj_set_style_pad_column(strip, 10, 0);
+  lv_obj_t* where = box(strip);
+  lv_obj_set_flex_grow(where, 1);
+  lv_obj_set_height(where, LV_SIZE_CONTENT);
+  lv_obj_set_flex_flow(where, LV_FLEX_FLOW_COLUMN);
+  label(where, &rb_font_16, pal::PEACH, buf);
+  label(where, &rb_font_12, g_map_st.open ? pal::GREEN : pal::AMBER, tr(g_map_st.open ? S_OPEN : S_CLOSED));
+  for (FuelSort k : {FuelSort::Petrol, FuelSort::Diesel}) {
+    lv_obj_t* p = box(strip);
+    lv_obj_set_size(p, 66, 36);
+    lv_obj_add_event_cb(p, station_price_draw_cb, LV_EVENT_DRAW_MAIN, (void*)(intptr_t)k);
+  }
+
+  lv_obj_update_layout(scr);
+  g_map_w = lv_obj_get_content_width(frame);
+  g_map_h = lv_obj_get_content_height(frame);
+  g_map_buf = lv_draw_buf_create(g_map_w, g_map_h, LV_COLOR_FORMAT_RGB565, LV_STRIDE_AUTO);
+  if (g_map_buf) {
+    g_map_canvas = lv_canvas_create(frame);
+    lv_canvas_set_draw_buf(g_map_canvas, g_map_buf);
+    lv_canvas_fill_bg(g_map_canvas, C(mappal::PAPER), LV_OPA_COVER);
+    lv_obj_add_event_cb(
+        g_map_canvas,
+        [](lv_event_t* e) {
+          lv_draw_buf_t* b = (lv_draw_buf_t*)lv_event_get_user_data(e);
+          if (b == g_map_buf) g_map_buf = nullptr;
+          lv_draw_buf_destroy(b);
+        },
+        LV_EVENT_DELETE, g_map_buf);
+  }
+  g_map_overlay = box(frame);
+  lv_obj_add_flag(g_map_overlay, LV_OBJ_FLAG_FLOATING);
+  lv_obj_set_size(g_map_overlay, g_map_w, g_map_h);
+  lv_obj_set_pos(g_map_overlay, 0, 0);
+  lv_obj_add_event_cb(g_map_overlay, map_overlay_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
+  g_map_note = label(frame, &rb_font_14, pal::MUTED, tr(S_MAP_DRAWING));
+  lv_obj_set_width(g_map_note, LV_PCT(90));
+  lv_label_set_long_mode(g_map_note, LV_LABEL_LONG_WRAP);
+  lv_obj_set_style_text_align(g_map_note, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_center(g_map_note);
+
+  g_station = scr;
+  lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_MOVE_LEFT, 180, 0, false);
+
+  g_map_ready = false;
+  if (!g_map_buf || !g_map_st.id[0] || !ui_on_map_request) {
+    map_note(tr(S_MAP_NONE), pal::MUTED);
+  } else {
+    ui_on_map_request(g_map_st.id, g_map_w, g_map_h);
+    g_map_wait = lv_timer_create(
+        [](lv_timer_t*) {
+          g_map_wait = nullptr;
+          if (!g_map_ready) map_note(tr(S_MAP_NONE), pal::MUTED);
+        },
+        15000, nullptr);
+    lv_timer_set_repeat_count(g_map_wait, 1);
+  }
+  g_station_timeout = lv_timer_create([](lv_timer_t*) { close_station(); }, 60000, nullptr);
+  lv_timer_set_repeat_count(g_station_timeout, 1);
+  lv_timer_set_auto_delete(g_station_timeout, false);
+}
+
+void ui_on_map(const MapAnswer& m) {
+  if (!g_station || strcmp(m.id, g_map_st.id) != 0) return;
+  if (g_map_wait) {
+    lv_timer_delete(g_map_wait);
+    g_map_wait = nullptr;
+  }
+  if (m.err && m.err[0]) {
+    map_note(m.err, pal::AMBER);
+    return;
+  }
+  const size_t len = m.lines ? strlen(m.lines) : 0;
+  if (g_map_lines) lv_free(g_map_lines);
+  g_map_lines = (char*)lv_malloc(len + 1);
+  if (!g_map_lines) {
+    map_note(tr(S_MAP_NONE), pal::MUTED);
+    return;
+  }
+  memcpy(g_map_lines, m.lines ? m.lines : "", len + 1);
+  g_map_len = len;
+  g_map_pos = 0;
+  g_map_have_prev = false;
+  g_map_drawn = 0;
+  g_map_points = 0;
+  for (size_t i = 0; i < len;) {
+    if (g_map_lines[i] == '.' || (g_map_lines[i] >= '0' && g_map_lines[i] <= '9' && (i == 0 || g_map_lines[i - 1] == '.'))) {
+      i++;
+    } else {
+      g_map_points++;
+      i += 4;
+    }
+  }
+  g_map_home = {m.hx, m.hy};
+  g_map_spot = {m.sx, m.sy};
+  g_map_mpx = m.mpx;
+  g_map_ready = true;
+  map_note("", pal::MUTED);
+  if (g_map_canvas) lv_canvas_fill_bg(g_map_canvas, C(mappal::PAPER), LV_OPA_COVER);
+  // the pen: about one second from the first stroke to the last
+  if (g_map_pen) lv_timer_delete(g_map_pen);
+  g_map_pen = lv_timer_create(
+      [](lv_timer_t* t) {
+        map_pen_step(max(30, g_map_points / 24));
+        if (g_map_pos >= g_map_len) {
+          g_map_drawn = g_map_points;
+          lv_obj_invalidate(g_map_overlay);
+          lv_timer_delete(t);
+          g_map_pen = nullptr;
+        }
+      },
+      40, nullptr);
+  lv_obj_invalidate(g_map_overlay);
 }
 
 // -------------------------------------------------------------- launcher ---
@@ -2535,7 +3016,7 @@ static void build_launcher() {
   lv_obj_set_style_pad_all(grid, 12, 0);
   lv_obj_set_style_pad_gap(grid, 10, 0);
   lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-  lv_obj_set_style_pad_bottom(grid, 24, 0);  // leave the swipe hint free
+  lv_obj_set_style_pad_bottom(grid, 40, 0);  // leave the close button free
   lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
   const int cols = g_landscape ? 3 : 2;
@@ -2551,9 +3032,10 @@ static void build_launcher() {
     lv_obj_add_event_cb(slot, slot_draw_cb, LV_EVENT_DRAW_MAIN, nullptr);
   }
 
-  lv_obj_t* hint = label(g_launcher, &rb_font_12, pal::FAINT, LV_SYMBOL_DOWN);
-  lv_obj_add_flag(hint, LV_OBJ_FLAG_FLOATING);
-  lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -4);
+  lv_obj_t* back = icon_button(g_launcher, 56, 28, &rb_font_14, pal::MUTED, LV_SYMBOL_DOWN,
+                               [](lv_event_t*) { close_launcher(); });
+  lv_obj_add_flag(back, LV_OBJ_FLAG_FLOATING);
+  lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, -6);
 
   // Unattended, the launcher goes back to the app it was opened from.
   g_launcher_timeout = lv_timer_create([](lv_timer_t*) { close_launcher(); }, 45000, nullptr);
@@ -2593,6 +3075,8 @@ bool ui_on_touch(bool pressed, int32_t x, int32_t y) {
     fired = true;
     close_launcher();
   }
+  // A swipe that began on a footer button must not end as a tap on it.
+  if (fired) lv_indev_reset(nullptr, nullptr);
   (void)x;
   return fired;
 }

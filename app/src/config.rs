@@ -68,13 +68,11 @@ pub struct FuelConfig {
     pub lng: f64,
     pub radius_km: f64,
     pub petrol: Petrol,
-    /// Personal Tankerkönig key (free, https://onboarding.tankerkoenig.de).
-    pub api_key: String,
 }
 
 impl Default for FuelConfig {
     fn default() -> Self {
-        Self { place: String::new(), lat: 0.0, lng: 0.0, radius_km: 5.0, petrol: Petrol::E5, api_key: String::new() }
+        Self { place: String::new(), lat: 0.0, lng: 0.0, radius_km: 5.0, petrol: Petrol::E5 }
     }
 }
 
@@ -83,9 +81,6 @@ impl FuelConfig {
         !self.place.trim().is_empty() && (self.lat != 0.0 || self.lng != 0.0)
     }
 
-    pub fn ready(&self) -> bool {
-        self.has_place() && !self.api_key.trim().is_empty()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,7 +274,7 @@ mod tests {
         assert_eq!(cfg.language, Language::En);
         assert_eq!(cfg.theme, Theme::System);
         assert_eq!(cfg.display.gauges, Gauges::Left);
-        assert!(!cfg.fuel.ready());
+        assert!(!cfg.fuel.has_place());
         assert_eq!(cfg.fuel.radius_km, 5.0);
     }
 

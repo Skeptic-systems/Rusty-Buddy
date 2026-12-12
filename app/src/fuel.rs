@@ -1,9 +1,9 @@
 //! Fuel prices around the user's place, for the "Fuel" app on the display.
 //!
-//! Prices: Tankerkönig (data of the German Markttransparenzstelle für Kraftstoffe,
-//! CC BY 4.0). Each user needs a free API key; one radius search returns every
-//! station with its current prices. Their rules for home displays: not more than
-//! once every five minutes, and not on round times.
+//! Prices: TankPuls, which passes on the official prices of the German
+//! Markttransparenzstelle für Kraftstoffe (MTS-K, via Tankerkönig, CC BY 4.0).
+//! Reading needs no account and no key: 60 list requests per minute and IP. The app
+//! asks three times (diesel, E5, E10) every five minutes, never on round times.
 //!
 //! Addresses: Photon (komoot, OpenStreetMap data), which is made for search-as-you-type.
 
@@ -12,14 +12,9 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const LIST_URL: &str = "https://creativecommons.tankerkoenig.de/json/list.php";
-pub const KEY_URL: &str = "https://onboarding.tankerkoenig.de";
-/// Tankerkönig's public test key: works everywhere, but the prices are made up.
-const DEMO_KEY: &str = "00000000-0000-0000-0000-000000000002";
-
-pub fn is_demo_key(key: &str) -> bool {
-    key.trim() == DEMO_KEY
-}
+const SEARCH_URL: &str = "https://api.tankpuls.de/api/stations/search";
+/// Shown wherever the prices are: the licence asks for the source.
+pub const SOURCE: &str = "MTS-K via Tankerkönig (CC BY 4.0) · TankPuls";
 const PLACES_URL: &str = "https://photon.komoot.io/api/";
 /// Germany, roughly: MTS-K only covers German stations.
 const DE_BBOX: &str = "5.8,47.2,15.1,55.1";
@@ -114,12 +109,16 @@ pub struct Station {
     pub diesel: Option<f64>,
     pub e5: Option<f64>,
     pub e10: Option<f64>,
+    #[serde(default)]
+    pub lat: f64,
+    #[serde(default)]
+    pub lng: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FuelError {
-    /// The key is missing, wrong or switched off.
-    Key,
+    /// Too many requests from this IP for now; try again later.
+    Busy,
     Other(String),
 }
 
@@ -128,58 +127,90 @@ impl std::error::Error for FuelError {}
 impl std::fmt::Display for FuelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            FuelError::Key => f.write_str("API key not accepted"),
+            FuelError::Busy => f.write_str("price service busy"),
             FuelError::Other(e) => f.write_str(e),
         }
     }
 }
 
-/// Every station within `radius_km` (max 25) with its current prices.
-pub fn stations(http: &ureq::Agent, key: &str, lat: f64, lng: f64, radius_km: f64) -> Result<Vec<Station>, FuelError> {
-    let resp = http
-        .get(LIST_URL)
-        .query("lat", format!("{lat:.5}"))
-        .query("lng", format!("{lng:.5}"))
-        .query("rad", format!("{:.1}", radius_km.clamp(1.0, 25.0)))
-        .query("sort", "dist")
-        .query("type", "all")
-        .query("apikey", key.trim())
-        .call();
-    let mut resp = resp.map_err(|e| FuelError::Other(format!("offline ({e})")))?;
-    let v: Value = resp.body_mut().read_json().map_err(|e| FuelError::Other(format!("bad answer ({e})")))?;
-    parse_stations(&v)
+#[derive(Clone, Copy)]
+enum Fuel {
+    Diesel,
+    E5,
+    E10,
 }
 
-fn parse_stations(v: &Value) -> Result<Vec<Station>, FuelError> {
-    if v["ok"].as_bool() != Some(true) {
-        let msg = v["message"].as_str().unwrap_or("unknown error").to_string();
-        let lower = msg.to_lowercase();
-        return Err(if lower.contains("key") || lower.contains("apikey") { FuelError::Key } else { FuelError::Other(msg) });
+/// Every station within `radius_km` with its current diesel, E5 and E10 prices
+/// (one request per fuel, merged by station).
+pub fn stations(http: &ureq::Agent, lat: f64, lng: f64, radius_km: f64) -> Result<Vec<Station>, FuelError> {
+    let mut out: Vec<Station> = Vec::new();
+    for (fuel, name) in [(Fuel::Diesel, "diesel"), (Fuel::E5, "e5"), (Fuel::E10, "e10")] {
+        let resp = http
+            .get(SEARCH_URL)
+            .query("lat", format!("{lat:.5}"))
+            .query("lng", format!("{lng:.5}"))
+            .query("rad", format!("{:.1}", radius_km.clamp(1.0, 25.0)))
+            .query("fuel", name)
+            .query("limit", "200")
+            .call();
+        let mut resp = resp.map_err(|e| FuelError::Other(format!("offline ({e})")))?;
+        match resp.status().as_u16() {
+            200..=299 => {}
+            429 => return Err(FuelError::Busy),
+            code => return Err(FuelError::Other(format!("price service answered {code}"))),
+        }
+        let v: Value = resp.body_mut().read_json().map_err(|e| FuelError::Other(format!("bad answer ({e})")))?;
+        merge(&mut out, &v, fuel);
     }
-    let price = |s: &Value, k: &str| s[k].as_f64().filter(|p| *p > 0.3 && *p < 9.0);
-    Ok(v["stations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            Some(Station {
-                id: s["id"].as_str()?.to_string(),
-                short: short_name(s["brand"].as_str().unwrap_or(""), s["name"].as_str().unwrap_or("")),
-                street: street_line(s["street"].as_str().unwrap_or(""), s["houseNumber"].as_str().unwrap_or("")),
-                dist_km: s["dist"].as_f64().unwrap_or(0.0),
-                open: s["isOpen"].as_bool().unwrap_or(true),
-                diesel: price(s, "diesel"),
-                e5: price(s, "e5"),
-                e10: price(s, "e10"),
-            })
-        })
-        .collect())
+    out.sort_by(|a, b| a.dist_km.total_cmp(&b.dist_km));
+    Ok(out)
 }
 
-/// "ARAL", "Shell", "Total", or the station's own name for independents.
-pub fn short_name(brand: &str, name: &str) -> String {
+/// Adds one fuel's answer to the stations found so far.
+fn merge(out: &mut Vec<Station>, v: &Value, fuel: Fuel) {
+    for s in v["items"].as_array().into_iter().flatten() {
+        let Some(id) = s["id"].as_str() else { continue };
+        let open = s["status"].as_str() == Some("open");
+        // tenths of a cent: 2199 = 2,199 EUR
+        let price = s["priceCents"].as_f64().map(|p| p / 1000.0).filter(|p| *p > 0.3 && *p < 9.0);
+        let i = match out.iter().position(|x| x.id == id) {
+            Some(i) => i,
+            None => {
+                out.push(Station {
+                    id: id.to_string(),
+                    short: short_name(
+                        s["brandName"].as_str().unwrap_or(""),
+                        s["name"].as_str().unwrap_or(""),
+                        s["city"].as_str().unwrap_or(""),
+                    ),
+                    street: street_line(s["street"].as_str().unwrap_or("")),
+                    dist_km: s["distanceM"].as_f64().unwrap_or(0.0) / 1000.0,
+                    open,
+                    diesel: None,
+                    e5: None,
+                    e10: None,
+                    lat: s["lat"].as_f64().unwrap_or(0.0),
+                    lng: s["lng"].as_f64().unwrap_or(0.0),
+                });
+                out.len() - 1
+            }
+        };
+        let st = &mut out[i];
+        st.open |= open;
+        match fuel {
+            Fuel::Diesel => st.diesel = price,
+            Fuel::E5 => st.e5 = price,
+            Fuel::E10 => st.e10 = price,
+        }
+    }
+}
+
+/// "Aral", "Shell", "Total", or the station's own name for independents
+/// ("BayWa", "ELO"); "Freie Tankstelle" when that name is only a place.
+pub fn short_name(brand: &str, name: &str, city: &str) -> String {
     let brand = brand.trim();
-    let pick = if brand.is_empty() || brand.eq_ignore_ascii_case("freie tankstelle") || brand == "-" { name.trim() } else { brand };
+    let independent = brand.is_empty() || brand.eq_ignore_ascii_case("freie tankstelle") || brand == "-";
+    let pick = if independent { name.trim() } else { brand };
     let lower = pick.to_lowercase();
     let known = [
         ("totalenergies", "Total"),
@@ -194,35 +225,71 @@ pub fn short_name(brand: &str, name: &str) -> String {
         ("bft", "bft"),
         ("globus", "Globus"),
         ("v-markt", "V-Markt"),
+        ("baywa", "BayWa"),
     ];
     for (prefix, short) in known {
         if lower.starts_with(prefix) {
             return short.to_string();
         }
     }
-    // Drop the usual noise around independent stations' names.
-    let mut s = pick.to_string();
-    for noise in ["Tankstelle", "tankstelle", "GmbH", "& Co. KG", "Co. KG", "KG", "e.K."] {
-        s = s.replace(noise, " ");
+    if !independent {
+        return truncate_chars(pick, 16);
     }
-    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let s = if s.is_empty() { pick.to_string() } else { s };
-    truncate_chars(&s, 16)
+    // Independents: drop the town, "Tankstelle", company forms and "SB".
+    let city = city.trim().to_lowercase();
+    let noise = ["tankstelle", "gmbh", "kg", "co.", "&", "e.k.", "sb", "-", "station"];
+    let words: Vec<&str> = pick
+        .split_whitespace()
+        .filter(|w| {
+            let w = w.to_lowercase();
+            !noise.contains(&w.as_str()) && (city.is_empty() || w != city)
+        })
+        .collect();
+    let looks_like_street = words.iter().any(|w| w.chars().any(|c| c.is_ascii_digit()))
+        || words.iter().any(|w| {
+            let w = w.to_lowercase();
+            w.ends_with("str.") || w.ends_with("straße") || w.ends_with("strasse")
+        });
+    if words.is_empty() || looks_like_street {
+        return "Freie Tankstelle".into();
+    }
+    // Only shouted names get tidied ("ELO Erlangen" keeps its "ELO").
+    let joined = words.join(" ");
+    let name = if pick.chars().any(|c| c.is_lowercase()) { joined } else { tidy_caps(&joined) };
+    truncate_chars(&name, 16)
+}
+
+/// "GEBBERTSTR. 86" -> "Gebbertstr. 86"; mixed case stays as it is.
+fn tidy_caps(s: &str) -> String {
+    if s.chars().any(|c| c.is_lowercase()) {
+        return s.to_string();
+    }
+    s.split(' ')
+        .map(|w| {
+            let mut c = w.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// "Holzmarktstraße 12" -> "Holzmarktstr. 12"
-fn street_line(street: &str, number: &str) -> String {
-    let mut s = street.trim().to_string();
-    for (long, short) in [("straße", "str."), ("Straße", "Str."), ("strasse", "str."), ("Strasse", "Str.")] {
-        if s.ends_with(long) {
-            s.truncate(s.len() - long.len());
-            s.push_str(short);
-            break;
-        }
-    }
-    let number = number.trim();
-    let s = if number.is_empty() { s } else { format!("{s} {number}") };
-    truncate_chars(&s, 24)
+fn street_line(street: &str) -> String {
+    let words: Vec<String> = tidy_caps(street.trim())
+        .split_whitespace()
+        .map(|w| {
+            for (long, short) in [("straße", "str."), ("Straße", "Str."), ("strasse", "str."), ("Strasse", "Str.")] {
+                if let Some(stem) = w.strip_suffix(long) {
+                    return format!("{stem}{short}");
+                }
+            }
+            w.to_string()
+        })
+        .collect();
+    truncate_chars(&words.join(" "), 24)
 }
 
 fn truncate_chars(s: &str, n: usize) -> String {
@@ -362,32 +429,47 @@ mod tests {
             diesel: Some(diesel),
             e5: Some(e5),
             e10: None,
+            lat: 0.0,
+            lng: 0.0,
         }
     }
 
     #[test]
     fn short_names() {
-        assert_eq!(short_name("TotalEnergies", "TotalEnergies Berlin"), "Total");
-        assert_eq!(short_name("ARAL", "Aral Tankstelle"), "ARAL");
-        assert_eq!(short_name("", "Tankstelle Müller GmbH"), "Müller");
-        assert_eq!(street_line("Holzmarktstraße", "12/14"), "Holzmarktstr. 12/14");
+        assert_eq!(short_name("TotalEnergies", "TotalEnergies Berlin", "Berlin"), "Total");
+        assert_eq!(short_name("Aral", "Aral Tankstelle", "Erlangen"), "Aral");
+        assert_eq!(short_name("Freie Tankstelle", "BayWa Tankstelle Erlangen ", "Erlangen"), "BayWa");
+        assert_eq!(short_name("Freie Tankstelle", "ELO Erlangen", "Erlangen"), "ELO");
+        assert_eq!(short_name("Freie Tankstelle", "ERLANGEN - SCHENKSTRASSE 39", "Erlangen"), "Freie Tankstelle");
+        assert_eq!(short_name("Freie Tankstelle", "SB Erlangen Bunsenstr. 41", "Erlangen"), "Freie Tankstelle");
+        assert_eq!(short_name("", "Tankstelle Müller GmbH", "Hof"), "Müller");
+        assert_eq!(street_line("Holzmarktstraße 12/14"), "Holzmarktstr. 12/14");
+        assert_eq!(street_line("GEBBERTSTR. 86"), "Gebbertstr. 86");
+        assert_eq!(street_line("Schenkstrasse 39"), "Schenkstr. 39");
     }
 
     #[test]
-    fn parses_list_and_key_errors() {
-        let ok: Value = serde_json::from_str(
-            r#"{"ok":true,"stations":[{"id":"a","name":"Aral Tankstelle","brand":"ARAL","street":"Holzmarktstraße",
-            "dist":1.4,"diesel":1.969,"e5":1.769,"e10":null,"isOpen":true,"houseNumber":"12"}]}"#,
+    fn merges_one_answer_per_fuel() {
+        let diesel: Value = serde_json::from_str(
+            r#"{"count":2,"items":[
+              {"id":"a","name":"Aral Tankstelle","brandName":"Aral","street":"Am Europakanal 26","city":"Erlangen","status":"open","distanceM":1520.4,"priceCents":2079},
+              {"id":"b","name":"ELO Erlangen","brandName":"Freie Tankstelle","street":"Schenkstrasse 39","city":"Erlangen","status":"closed","distanceM":315.0,"priceCents":null}]}"#,
         )
         .unwrap();
-        let s = parse_stations(&ok).unwrap();
-        assert_eq!(s[0].short, "ARAL");
-        assert_eq!(s[0].e10, None);
-        assert_eq!(milli(s[0].diesel), 1969);
-        let bad: Value =
-            serde_json::from_str(r#"{"status":"error","ok":false,"message":"Key existiert nicht oder ist deaktiviert"}"#)
-                .unwrap();
-        assert!(matches!(parse_stations(&bad), Err(FuelError::Key)));
+        let e5: Value = serde_json::from_str(
+            r#"{"count":1,"items":[{"id":"a","name":"Aral Tankstelle","brandName":"Aral","street":"Am Europakanal 26","city":"Erlangen","status":"open","distanceM":1520.4,"priceCents":2149}]}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        merge(&mut out, &diesel, Fuel::Diesel);
+        merge(&mut out, &e5, Fuel::E5);
+        assert_eq!(out.len(), 2);
+        assert_eq!(milli(out[0].diesel), 2079);
+        assert_eq!(milli(out[0].e5), 2149);
+        assert_eq!(out[0].e10, None);
+        assert!((out[0].dist_km - 1.5204).abs() < 1e-9);
+        assert!(!out[1].open);
+        assert_eq!(out[1].short, "ELO");
     }
 
     #[test]

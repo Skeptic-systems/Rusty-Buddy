@@ -14,6 +14,10 @@ pub enum Request {
     InstallUpdate,
     InstallUdevRule,
     SetDisplay { on: bool },
+    /// The settings window shows the live view; repeated every few seconds while it does.
+    Mirror,
+    /// A click on the live view, as a tap at display pixel (x, y).
+    Tap { x: i32, y: i32 },
     Quit,
 }
 

@@ -11,7 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use eframe::egui::{
@@ -257,6 +257,53 @@ struct SettingsApp {
     /// Theme the title bar was last coloured for.
     title_bar_light: Option<bool>,
     places: PlaceSearch,
+    live: LiveView,
+}
+
+/// The live bridge: what the display shows, mirrored into this window.
+struct LiveView {
+    on: bool,
+    since: Instant,
+    pinged: Option<Instant>,
+    seen: Option<SystemTime>,
+    texture: Option<egui::TextureHandle>,
+    size: (usize, usize),
+}
+
+impl LiveView {
+    fn new() -> Self {
+        Self { on: false, since: Instant::now(), pinged: None, seen: None, texture: None, size: (0, 0) }
+    }
+
+    /// Keeps the bridge open and takes in new pictures. Call every frame while shown.
+    fn pump(&mut self, ctx: &egui::Context) {
+        if !self.on {
+            self.pinged = None;
+            return;
+        }
+        if self.pinged.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+            self.pinged = Some(Instant::now());
+            let _ = ipc::send(&Request::Mirror);
+        }
+        let m = crate::mirror::modified();
+        if m.is_some() && m != self.seen
+            && let Some(pic) = crate::mirror::read()
+        {
+            self.seen = Some(pic.at);
+            self.size = (pic.w, pic.h);
+            let image = egui::ColorImage::from_rgba_unmultiplied([pic.w, pic.h], &pic.rgba);
+            match &mut self.texture {
+                Some(t) => t.set(image, egui::TextureOptions::NEAREST),
+                None => self.texture = Some(ctx.load_texture("live-view", image, egui::TextureOptions::NEAREST)),
+            }
+        }
+    }
+
+    /// A picture written since the bridge was switched on.
+    fn fresh(&self) -> bool {
+        let since = SystemTime::now() - self.since.elapsed() - Duration::from_secs(1);
+        self.texture.is_some() && self.seen.is_some_and(|t| t >= since)
+    }
 }
 
 /// Answer to an address search: the query and its suggestions.
@@ -276,7 +323,6 @@ struct PlaceSearch {
     selected: usize,
     inbox: Arc<Mutex<Option<PlaceAnswer>>>,
     http: ureq::Agent,
-    show_key: bool,
 }
 
 impl PlaceSearch {
@@ -292,7 +338,6 @@ impl PlaceSearch {
             selected: 0,
             inbox: Arc::new(Mutex::new(None)),
             http: crate::providers::http_agent(),
-            show_key: false,
         }
     }
 
@@ -353,6 +398,7 @@ impl SettingsApp {
             starting_daemon: None,
             title_bar_light: None,
             places: PlaceSearch::new(),
+            live: LiveView::new(),
         };
         app.poll();
         app
@@ -903,6 +949,8 @@ impl SettingsApp {
                 }
                 section(ui, self.t("Status"));
                 self.device_card(ui, &status);
+                section(ui, self.t("Live view"));
+                self.live_card(ui, &status);
             }
             None => {
                 section(ui, self.t("Status"));
@@ -981,6 +1029,71 @@ impl SettingsApp {
                         }
                     });
                 });
+            });
+        });
+    }
+
+    /// The live bridge: a switch, then the display's picture; a click on it taps the display.
+    fn live_card(&mut self, ui: &mut egui::Ui, status: &Status) {
+        let p = pal();
+        let lang = self.lang();
+        let was = self.live.on;
+        card(ui, |ui| {
+            toggle_row(
+                ui,
+                &mut self.live.on,
+                tr(lang, "Live bridge"),
+                Some(tr(lang, "Shows here what the display shows right now. Click the picture to tap the display.")),
+            );
+            if self.live.on && !was {
+                self.live.since = Instant::now();
+            }
+            self.live.pump(ui.ctx());
+            if !self.live.on {
+                return;
+            }
+            ui.add_space(8.0);
+            if !status.device.connected {
+                ui.horizontal(|ui| {
+                    dot(ui, p.amber);
+                    ui.label(RichText::new(tr(lang, "The display is not connected.")).color(p.muted));
+                });
+                return;
+            }
+            let (Some(tex), true) = (self.live.texture.clone(), self.live.fresh()) else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(tr(lang, "Waiting for the display…")).color(p.muted));
+                });
+                return;
+            };
+            let (w, h) = (self.live.size.0 as f32, self.live.size.1 as f32);
+            // whole pixels when there is room (sharp), else fit the width
+            let fit = (ui.available_width() / w).min(2.0);
+            let scale = if fit >= 1.0 { fit.floor() } else { fit };
+            let size = vec2(w * scale, h * scale);
+            ui.vertical_centered(|ui| {
+                let resp = ui.add(
+                    egui::Image::new((tex.id(), size)).corner_radius(CornerRadius::same(8)).sense(Sense::click()),
+                );
+                let rect = resp.rect;
+                ui.painter().rect_stroke(rect.expand(1.5), CornerRadius::same(9), Stroke::new(1.5, p.edge), StrokeKind::Outside);
+                // "live" tag in the corner
+                let pulse = 0.55 + 0.45 * (self.time() * 3.0).sin().abs() as f32;
+                let tag = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), vec2(46.0, 18.0));
+                ui.painter().rect_filled(tag, CornerRadius::same(5), Color32::from_black_alpha(170));
+                ui.painter().circle_filled(tag.left_center() + vec2(9.0, 0.0), 3.5, p.red.gamma_multiply(pulse));
+                ui.painter().text(tag.left_center() + vec2(17.0, 0.0), Align2::LEFT_CENTER, "LIVE", FontId::proportional(11.0), Color32::WHITE);
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked()
+                    && let Some(pos) = resp.interact_pointer_pos()
+                {
+                    let x = ((pos.x - rect.left()) / scale).clamp(0.0, w - 1.0) as i32;
+                    let y = ((pos.y - rect.top()) / scale).clamp(0.0, h - 1.0) as i32;
+                    let _ = ipc::send(&Request::Tap { x, y });
+                }
             });
         });
     }
@@ -1322,14 +1435,8 @@ impl SettingsApp {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let (line, color) = if !place_set {
                         (t("Pick your place below.").to_string(), p.muted)
-                    } else if self.cfg.fuel.api_key.trim().is_empty() {
-                        (t("Add your free price key below.").to_string(), p.amber)
-                    } else if status.key_refused {
-                        (t("The price key was not accepted.").to_string(), p.red)
                     } else if let Some(e) = &status.error {
                         (format!("{} ({e})", t("No prices right now")), p.amber)
-                    } else if fuel::is_demo_key(&self.cfg.fuel.api_key) {
-                        (t("Test key: the prices are only examples. Get your own key below.").to_string(), p.amber)
                     } else if status.loading || status.updated_at.is_none() {
                         (t("Reading prices…").to_string(), p.muted)
                     } else if status.stations == 0 {
@@ -1392,36 +1499,9 @@ impl SettingsApp {
             });
             hint(ui, t("The display shows diesel and this petrol for the stations around you."));
         });
-
-        section(ui, t("Price key"));
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Button first (right to left), the field takes what is left.
-                let label = if self.places.show_key { t("Hide") } else { t("Show") };
-                if ui.button(label).clicked() {
-                    self.places.show_key = !self.places.show_key;
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.cfg.fuel.api_key)
-                        .password(!self.places.show_key)
-                        .hint_text("00000000-0000-0000-0000-000000000000")
-                        .desired_width(ui.available_width())
-                        .font(egui::TextStyle::Monospace),
-                );
-                });
-            });
-            ui.horizontal(|ui| {
-                if ui.button(t("Get a free key")).clicked() {
-                    let _ = crate::engine::open_url(fuel::KEY_URL);
-                }
-                ui.label(RichText::new(t("It arrives by email within minutes.")).color(p.muted).size(12.5));
-            });
-            hint(
-                ui,
-                t("Prices come from the German Markttransparenzstelle für Kraftstoffe through Tankerkönig (CC BY 4.0). Germany only."),
-            );
-        });
+        ui.add_space(4.0);
+        hint(ui, t("No account or key needed. Germany only."));
+        ui.label(RichText::new(format!("{} {}", t("Prices:"), fuel::SOURCE)).color(p.faint).size(11.5));
     }
 
     /// Address field with suggestions underneath, like a parcel service's form.

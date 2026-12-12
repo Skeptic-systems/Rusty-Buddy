@@ -47,12 +47,13 @@ struct CostData {
   CostSeries series[MAX_PROVIDERS];
 };
 
-// Fuel prices around the user's place, pushed by the app (Germany, Tankerkoenig).
+// Fuel prices around the user's place, pushed by the app (Germany, MTS-K via TankPuls).
 // Prices are tenths of a cent (1789 = 1,78 9), 0 = not sold / unknown.
 constexpr int MAX_STATIONS = 10;
 constexpr int FUEL_SLOTS = 48;  // last 24 hours in half-hour steps, oldest first
 
 struct Station {
+  char id[40];  // the app's station id, for the map
   char name[20];
   char street[28];
   int16_t dist;     // tenths of a km

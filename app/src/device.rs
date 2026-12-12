@@ -61,6 +61,10 @@ pub enum Cmd {
     State(Value),
     /// Latest fuel prices (a `fuel` message); firmware before 0.1.9 ignores it.
     Fuel(Value),
+    /// A one-off message for the display (a station map), not kept for reconnects.
+    Send(Value),
+    /// Live bridge on or off (the display mirrors its screen while on).
+    Mirror(bool),
     Power(bool),
     /// Power change that must be on the wire before the caller continues (shutdown).
     PowerSync(bool, Sender<()>),
@@ -76,6 +80,8 @@ pub enum Event {
     Connected { port: String, hello: Hello },
     Disconnected { error: Option<String> },
     RefreshRequested,
+    /// The display wants the sketch map of a station, `w` x `h` pixels.
+    MapRequested { id: String, w: u32, h: u32 },
     /// Espressif ports that did not answer the handshake (stock firmware).
     Unflashed(Vec<String>),
     PermissionDenied(bool),
@@ -101,7 +107,12 @@ struct Link {
     paused: bool,
     last_unflashed: Vec<String>,
     last_denied: bool,
+    mirror: bool,
+    frame: crate::mirror::Frame,
 }
+
+/// The display's live bridge lease lasts 10 s; renew it well before.
+const MIRROR_RENEW: Duration = Duration::from_secs(3);
 
 struct Conn {
     port: Box<dyn SerialPort>,
@@ -185,6 +196,8 @@ impl Link {
             paused: false,
             last_unflashed: Vec::new(),
             last_denied: false,
+            mirror: false,
+            frame: crate::mirror::Frame::new(),
         }
     }
 
@@ -194,6 +207,8 @@ impl Link {
         match cmd {
             Cmd::State(v) => self.state = Some(v),
             Cmd::Fuel(v) => self.fuel = Some(v),
+            Cmd::Send(_) => {}
+            Cmd::Mirror(on) => self.mirror = on,
             Cmd::Power(on) => self.power = on,
             Cmd::PowerSync(on, ack) => {
                 self.power = on;
@@ -317,18 +332,29 @@ impl Link {
         if let Some(fuel) = &self.fuel {
             let _ = send_line(conn.port.as_mut(), fuel);
         }
+        if self.mirror {
+            let _ = send_line(conn.port.as_mut(), &json!({"t": "mirror", "on": true}));
+        }
         conn
     }
 
     fn serve(&mut self, mut conn: Conn) -> Outcome {
         let mut last_sent = Instant::now();
+        let mut mirror_renewed = Instant::now();
         loop {
             // Messages from the display.
             loop {
                 match conn.lines.try_recv() {
                     Ok(v) => {
-                        if v["t"] == "refresh" {
+                        if v["t"] == "fb" {
+                            self.frame.apply(&v);
+                        } else if v["t"] == "refresh" {
                             (self.emit)(Event::RefreshRequested);
+                        } else if v["t"] == "map" {
+                            if let Some(id) = v["id"].as_str() {
+                                let dim = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+                                (self.emit)(Event::MapRequested { id: id.to_string(), w: dim("w"), h: dim("h") });
+                            }
                         } else if v["t"] == "touch" {
                             log::info!("touch: x {} y {} (raw {} {})", v["x"], v["y"], v["rx"], v["ry"]);
                         }
@@ -340,9 +366,13 @@ impl Link {
                 }
             }
 
+            self.frame.save_if_due();
+
             let mut out: Vec<Value> = Vec::new();
             let mut ack: Option<Sender<()>> = None;
-            match self.rx.recv_timeout(Duration::from_millis(250)) {
+            // While mirroring, look at the display's lines more often.
+            let wait = Duration::from_millis(if self.mirror { 25 } else { 250 });
+            match self.rx.recv_timeout(wait) {
                 Ok(Cmd::State(v)) => {
                     self.state = Some(v.clone());
                     let mut v = v;
@@ -352,6 +382,12 @@ impl Link {
                 Ok(Cmd::Fuel(v)) => {
                     self.fuel = Some(v.clone());
                     out.push(v);
+                }
+                Ok(Cmd::Send(v)) => out.push(v),
+                Ok(Cmd::Mirror(on)) => {
+                    self.mirror = on;
+                    mirror_renewed = Instant::now();
+                    out.push(json!({"t": "mirror", "on": on}));
                 }
                 Ok(Cmd::Power(on)) => {
                     self.power = on;
@@ -390,6 +426,10 @@ impl Link {
                 Ok(Cmd::Resume) => {}
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Outcome::Lost(None),
+            }
+            if self.mirror && mirror_renewed.elapsed() >= MIRROR_RENEW {
+                mirror_renewed = Instant::now();
+                out.push(json!({"t": "mirror", "on": true}));
             }
             if out.is_empty() && last_sent.elapsed() >= HEARTBEAT {
                 let mut ping = json!({"t": "ping"});

@@ -6,8 +6,13 @@
 //     {"t":"state","now":..,"tz":..,"providers":[..],"cost":{..}} usage snapshot (also a heartbeat)
 //     {"t":"ping","now":..,"tz":..}                  heartbeat
 //     {"t":"fuel","set":true,"err":"","place":..,"pet":"E5","r":5,"upd":..,
-//      "s":[{"n":"ARAL","a":"Hauptstr. 3","d":12,"o":true,"di":1659,"b":1789}],
+//      "s":[{"id":..,"n":"ARAL","a":"Hauptstr. 3","d":12,"o":true,"di":1659,"b":1789}],
 //      "h":{"di":[48 x price],"b":[48 x price]}}     fuel prices (tenths of a cent, d in 100 m)
+//     {"t":"map","id":..,"hx":..,"hy":..,"sx":..,"sy":..,"mpx":..,"r":"<lines>"} or {"t":"map","id":..,"err":..}
+//                                                    station map: home and station in pixels, metres per
+//                                                    100 px; lines: kind digit, then 4 chars per point, '.' between
+//     {"t":"mirror","on":true}                       live bridge: send screen changes for the next 10 s
+//     {"t":"tap","x":..,"y":..}                      a tap from the app's live view
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
 //     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","left":true,"dbg":true}
 //                                                    left: gauges show what is left (else what is used)
@@ -15,6 +20,10 @@
 //   device -> host
 //     {"t":"hello","fw":"rusty-buddy","ver":"x.y.z","proto":1,...}
 //     {"t":"refresh"}                                user tapped the refresh button
+//     {"t":"map","id":..,"w":..,"h":..}              user opened a station: send its map
+//     {"t":"fb","W":..,"H":..,"x":..,"y":..,"w":..,"h":..,"d":"<base64>"}
+//                                                    live bridge: a changed band of the screen; d holds runs
+//                                                    of (count u8, rgb565 u16 little endian)
 //     {"t":"touch","x":..,"y":..,"rx":..,"ry":..}    finger down (only in touch debug mode)
 //
 // Power: the screen stays on while a PC is on the other end of the USB cable. It goes
@@ -261,6 +270,7 @@ static void apply_fuel(JsonDocument& doc) {
   for (JsonObject js : doc["s"].as<JsonArray>()) {
     if (n >= MAX_STATIONS) break;
     Station& s = f.st[n++];
+    copy_str(s.id, sizeof s.id, js["id"] | "");
     copy_str(s.name, sizeof s.name, js["n"] | "");
     copy_str(s.street, sizeof s.street, js["a"] | "");
     s.dist = js["d"] | 0;
@@ -282,6 +292,28 @@ static void apply_fuel(JsonDocument& doc) {
 }
 
 static void save_fuel_sort(FuelSort s) { prefs.putUChar("fsort", (uint8_t)s); }
+
+static void request_map(const char* id, int w, int h) {
+  JsonDocument doc;
+  doc["t"] = "map";
+  doc["id"] = id;
+  doc["w"] = w;
+  doc["h"] = h;
+  send_json(doc);
+}
+
+static void apply_map(JsonDocument& doc) {
+  MapAnswer m;
+  m.id = doc["id"] | "";
+  m.err = doc["err"] | "";
+  m.hx = doc["hx"] | 0;
+  m.hy = doc["hy"] | 0;
+  m.sx = doc["sx"] | 0;
+  m.sy = doc["sy"] | 0;
+  m.mpx = doc["mpx"] | 0;
+  m.lines = doc["r"] | "";
+  ui_on_map(m);
+}
 
 static void apply_cfg(JsonDocument& doc) {
   bool restart = false;
@@ -321,6 +353,109 @@ static void apply_cfg(JsonDocument& doc) {
   }
 }
 
+// ---------------------------------------------------------------- mirror ---
+// Live bridge: while the app keeps asking (a lease of 10 s), every change on the screen
+// goes to it as run-length encoded bands. A copy of the screen lives in PSRAM so a
+// new viewer gets the whole picture at once.
+static uint16_t* fb_shadow = nullptr;
+static int fb_w = 0, fb_h = 0;
+static int32_t dirty_x1 = 0, dirty_y1 = 0, dirty_x2 = -1, dirty_y2 = -1;
+static uint32_t mirror_until = 0;
+static uint32_t mirror_last = 0;
+static constexpr int MIRROR_BAND_PX = 4096;
+static uint8_t* mirror_rle = nullptr;
+static char* mirror_b64 = nullptr;
+static int32_t vtap_x = 0, vtap_y = 0;
+static uint32_t vtap_until = 0;
+
+static bool mirror_active() { return mirror_until && (int32_t)(mirror_until - millis()) > 0; }
+
+static void mark_dirty(int32_t x1, int32_t y1, int32_t x2, int32_t y2) {
+  if (dirty_x2 < 0) {
+    dirty_x1 = x1;
+    dirty_y1 = y1;
+    dirty_x2 = x2;
+    dirty_y2 = y2;
+  } else {
+    dirty_x1 = min(dirty_x1, x1);
+    dirty_y1 = min(dirty_y1, y1);
+    dirty_x2 = max(dirty_x2, x2);
+    dirty_y2 = max(dirty_y2, y2);
+  }
+}
+
+// Writes everything or gives up after a moment (no app reading).
+static bool write_all(const uint8_t* p, size_t n) {
+  const uint32_t deadline = millis() + 300;
+  while (n > 0) {
+    size_t k = Serial.write(p, n);
+    p += k;
+    n -= k;
+    if (!k) {
+      if ((int32_t)(millis() - deadline) > 0) return false;
+      delay(1);
+    }
+  }
+  return true;
+}
+
+static size_t base64(const uint8_t* in, size_t n, char* out) {
+  static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  size_t o = 0;
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = in[i] << 16 | (i + 1 < n ? in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
+    out[o++] = A[v >> 18 & 63];
+    out[o++] = A[v >> 12 & 63];
+    out[o++] = i + 1 < n ? A[v >> 6 & 63] : '=';
+    out[o++] = i + 2 < n ? A[v & 63] : '=';
+  }
+  out[o] = 0;
+  return o;
+}
+
+static void mirror_send() {
+  if (!fb_shadow || !mirror_active() || dirty_x2 < 0 || millis() - mirror_last < 80) return;
+  if (!mirror_rle) {
+    mirror_rle = (uint8_t*)heap_caps_malloc(MIRROR_BAND_PX * 3, MALLOC_CAP_SPIRAM);
+    mirror_b64 = (char*)heap_caps_malloc(MIRROR_BAND_PX * 4 + 8, MALLOC_CAP_SPIRAM);
+    if (!mirror_rle || !mirror_b64) return;
+  }
+  mirror_last = millis();
+  const int32_t x1 = dirty_x1, y1 = dirty_y1, w = dirty_x2 - dirty_x1 + 1, y2 = dirty_y2;
+  dirty_x2 = -1;
+  const int32_t rows = max<int32_t>(1, MIRROR_BAND_PX / w);
+  // With a timeout of 0 the USB serial drops what does not fit; here every byte counts.
+  Serial.setTxTimeoutMs(100);
+  struct Restore {
+    ~Restore() { Serial.setTxTimeoutMs(0); }
+  } restore;
+  for (int32_t y = y1; y <= y2; y += rows) {
+    const int32_t h = min(rows, y2 - y + 1);
+    size_t n = 0;
+    for (int32_t yy = y; yy < y + h; yy++) {
+      const uint16_t* row = fb_shadow + yy * fb_w + x1;
+      for (int32_t x = 0; x < w;) {
+        const uint16_t c = row[x];
+        int run = 1;
+        while (x + run < w && run < 255 && row[x + run] == c) run++;
+        mirror_rle[n++] = run;
+        mirror_rle[n++] = c & 0xFF;
+        mirror_rle[n++] = c >> 8;
+        x += run;
+      }
+    }
+    const size_t m = base64(mirror_rle, n, mirror_b64);
+    char head[96];
+    const int hn = snprintf(head, sizeof head, "{\"t\":\"fb\",\"W\":%d,\"H\":%d,\"x\":%ld,\"y\":%ld,\"w\":%ld,\"h\":%ld,\"d\":\"",
+                            fb_w, fb_h, (long)x1, (long)y, (long)w, (long)h);
+    if (!write_all((const uint8_t*)head, hn) || !write_all((const uint8_t*)mirror_b64, m) ||
+        !write_all((const uint8_t*)"\"}\n", 3)) {
+      mirror_until = 0;  // nobody reads; the app renews the lease when it wants more
+      return;
+    }
+  }
+}
+
 static void handle_line(char* line) {
   JsonDocument doc;
   if (deserializeJson(doc, line) != DeserializationError::Ok) return;
@@ -348,13 +483,28 @@ static void handle_line(char* line) {
   } else if (!strcmp(t, "fuel")) {
     heard_from_host();
     apply_fuel(doc);
+  } else if (!strcmp(t, "map")) {
+    heard_from_host();
+    apply_map(doc);
+  } else if (!strcmp(t, "mirror")) {
+    heard_from_host();
+    const bool on = doc["on"] | false;
+    // The whole screen with every renewal (every 3 s): a new viewer gets it at once, and a
+    // band lost on the way heals by itself.
+    if (on) mark_dirty(0, 0, fb_w - 1, fb_h - 1);
+    mirror_until = on ? millis() + 10000 : 0;
+  } else if (!strcmp(t, "tap")) {
+    heard_from_host();
+    vtap_x = doc["x"] | 0;
+    vtap_y = doc["y"] | 0;
+    vtap_until = millis() + 120;
   } else if (!strcmp(t, "cfg")) {
     heard_from_host();
     apply_cfg(doc);
   }
 }
 
-static char rx_line[8192];
+static char rx_line[16384];  // a station map is the longest message
 static size_t rx_len = 0;
 static bool rx_overflow = false;
 
@@ -392,6 +542,12 @@ static void flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px) {
   uint32_t w = lv_area_get_width(area);
   uint32_t h = lv_area_get_height(area);
   tft.pushImage(area->x1, area->y1, w, h, (const lgfx::rgb565_t*)px);
+  if (fb_shadow) {
+    for (uint32_t r = 0; r < h; r++) {
+      memcpy(fb_shadow + (area->y1 + r) * fb_w + area->x1, px + r * w * 2, w * 2);
+    }
+    mark_dirty(area->x1, area->y1, area->x2, area->y2);
+  }
   lv_display_flush_ready(disp);
 }
 
@@ -444,6 +600,12 @@ static void touch_debug(bool touched, int32_t x, int32_t y) {
 static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
   int32_t x = 0, y = 0;
   bool touched = tft.getTouch(&x, &y) > 0;
+  if (!touched && vtap_until && (int32_t)(vtap_until - millis()) > 0) {
+    // a tap from the app's live view
+    touched = true;
+    x = vtap_x;
+    y = vtap_y;
+  }
   if (touched && !touch_down) touch_down_since = millis();
   touch_down = touched;
   touch_debug(touched, x, y);
@@ -472,7 +634,8 @@ static void touch_cb(lv_indev_t*, lv_indev_data_t* data) {
 static uint32_t tick_cb() { return millis(); }
 
 void setup() {
-  Serial.setRxBufferSize(8192);
+  Serial.setRxBufferSize(16384);
+  Serial.setTxBufferSize(8192);  // live bridge bands
   Serial.begin(115200);
   Serial.setTxTimeoutMs(0);  // never stall the UI when no host is reading
 
@@ -499,6 +662,9 @@ void setup() {
   void* buf2 = heap_caps_malloc(buf_px * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
   lv_display_set_buffers(disp, buf1, buf2, buf_px * 2, LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(disp, flush_cb);
+  fb_w = w;
+  fb_h = h;
+  fb_shadow = (uint16_t*)heap_caps_calloc(w * h, 2, MALLOC_CAP_SPIRAM);
 
   lv_indev_t* indev = lv_indev_create();
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
@@ -506,12 +672,14 @@ void setup() {
 
   ui_on_refresh_request = request_refresh;
   ui_on_fuel_sort = save_fuel_sort;
+  ui_on_map_request = request_map;
   ui_init((cfg_rotation & 1) == 1, paired);
   lv_timer_handler();
 }
 
 void loop() {
   poll_serial();
+  mirror_send();
   static uint32_t last_tick = 0;
   if (millis() - last_tick >= 1000) {
     last_tick = millis();

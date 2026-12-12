@@ -3,6 +3,7 @@
 //! publishes status for the tray menu and the settings window.
 
 use std::{
+    collections::HashMap,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -19,6 +20,7 @@ use crate::{
     device::{self, DeviceSettings},
     fuel::{self, FuelError, Station},
     i18n::tr,
+    map,
     ipc::Request,
     platform::PowerEvent,
     providers::{self, FetchError, Provider, Usage},
@@ -34,10 +36,10 @@ const COST_SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 const FIRST_COST_SCAN: Duration = Duration::from_secs(4);
 /// Days of cost history sent to the display.
 const DEVICE_COST_DAYS: usize = 14;
-/// Fuel prices: Tankerkönig asks home displays for at most one reading per five minutes.
+/// Fuel prices: one reading (three requests) every five minutes, like the source asks of home displays.
 const FUEL_EVERY: Duration = Duration::from_secs(5 * 60);
-/// After a refused key, try again only this rarely (or when the settings change).
-const FUEL_KEY_RETRY: Duration = Duration::from_secs(3600);
+/// After "too many requests", wait longer.
+const FUEL_BUSY_RETRY: Duration = Duration::from_secs(15 * 60);
 
 pub enum Msg {
     Power(PowerEvent, Option<Sender<()>>),
@@ -50,6 +52,8 @@ pub enum Msg {
     FlashDone(Result<(), String>),
     Costs(CostSummary),
     Fuel { source: String, result: Result<Vec<Station>, FuelError> },
+    /// A station map is ready (or failed); `key` names it in the cache.
+    Map { key: String, id: String, result: Result<Value, String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +144,10 @@ struct Engine {
     /// Place, radius and key the current readings belong to.
     fuel_source: String,
     fuel_history: fuel::History,
+    map_tiles: Arc<Mutex<Option<map::Tiles>>>,
+    map_cache: HashMap<String, Value>,
+    /// Live bridge: on until this moment unless the settings window asks again.
+    mirror_until: Option<Instant>,
     // setup
     paired: bool,
     opened_for_setup: bool,
@@ -176,10 +184,10 @@ fn display_text(s: &str, latin1: bool) -> String {
 /// What a fuel reading depends on; a change means the old prices are for another place.
 fn fuel_source(cfg: &Config) -> String {
     let f = &cfg.fuel;
-    if !f.ready() {
+    if !f.has_place() {
         return String::new();
     }
-    format!("{:.5}/{:.5}/{:.1}/{}", f.lat, f.lng, f.radius_km, f.api_key.trim())
+    format!("{:.5}/{:.5}/{:.1}", f.lat, f.lng, f.radius_km)
 }
 
 fn notify(summary: &str, body: &str) {
@@ -253,6 +261,9 @@ impl Engine {
             fuel_next: now,
             fuel_source: String::new(),
             fuel_history: fuel::History::load(),
+            map_tiles: Arc::new(Mutex::new(None)),
+            map_cache: HashMap::new(),
+            mirror_until: None,
             paired: paired_marker().exists(),
             opened_for_setup: false,
             opened_for_permission: false,
@@ -298,6 +309,11 @@ impl Engine {
             self.schedule_fetches();
             self.maybe_scan_costs();
             self.maybe_read_fuel();
+            if self.mirror_until.is_some_and(|t| Instant::now() >= t) {
+                log::info!("live bridge off");
+                self.mirror_until = None;
+                let _ = self.device.send(device::Cmd::Mirror(false));
+            }
             self.maybe_check_update();
             self.update_power();
             self.publish();
@@ -380,6 +396,7 @@ impl Engine {
                 self.push_state();
             }
             Msg::Fuel { source, result } => self.on_fuel(source, result),
+            Msg::Map { key, id, result } => self.on_map(key, id, result),
         }
     }
 
@@ -455,6 +472,7 @@ impl Engine {
                 self.dev.last_error = error;
             }
             device::Event::RefreshRequested => self.refresh_all(),
+            device::Event::MapRequested { id, w, h } => self.request_map(id, w, h),
             device::Event::Unflashed(ports) => {
                 if !ports.is_empty() && crate::flash::embedded_image().is_some() {
                     if !self.paired && !self.opened_for_setup {
@@ -481,8 +499,20 @@ impl Engine {
     }
 
     fn on_request(&mut self, req: Request) {
-        log::debug!("request: {req:?}");
+        if !matches!(req, Request::Mirror) {
+            log::debug!("request: {req:?}");
+        }
         match req {
+            Request::Mirror => {
+                if self.mirror_until.is_none() {
+                    log::info!("live bridge on");
+                    let _ = self.device.send(device::Cmd::Mirror(true));
+                }
+                self.mirror_until = Some(Instant::now() + Duration::from_secs(8));
+            }
+            Request::Tap { x, y } => {
+                let _ = self.device.send(device::Cmd::Send(json!({"t": "tap", "x": x, "y": y})));
+            }
             Request::OpenSettings => (self.ui)(UiEvent::OpenSettings),
             Request::Refresh => self.refresh_all(),
             Request::FlashFirmware { port } => self.start_flash(port),
@@ -779,16 +809,16 @@ impl Engine {
     // ----------------------------------------------------------------- fuel --
     fn maybe_read_fuel(&mut self) {
         let f = &self.cfg.fuel;
-        if !f.ready() || self.fuel_in_flight || self.suspended || self.shutting_down || Instant::now() < self.fuel_next {
+        if !f.has_place() || self.fuel_in_flight || self.suspended || self.shutting_down || Instant::now() < self.fuel_next {
             return;
         }
         self.fuel_in_flight = true;
-        let (key, lat, lng, radius) = (f.api_key.clone(), f.lat, f.lng, f.radius_km);
+        let (lat, lng, radius) = (f.lat, f.lng, f.radius_km);
         let source = self.fuel_source.clone();
         let http = self.http.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = fuel::stations(&http, &key, lat, lng, radius);
+            let result = fuel::stations(&http, lat, lng, radius);
             let _ = tx.send(Msg::Fuel { source, result });
         });
     }
@@ -813,7 +843,7 @@ impl Engine {
             }
             Err(e) => {
                 log::warn!("fuel prices: {e}");
-                self.fuel_next = Instant::now() + if e == FuelError::Key { FUEL_KEY_RETRY } else { FUEL_EVERY } + jitter;
+                self.fuel_next = Instant::now() + if e == FuelError::Busy { FUEL_BUSY_RETRY } else { FUEL_EVERY } + jitter;
                 self.fuel_error = Some(e);
             }
         }
@@ -832,11 +862,9 @@ impl Engine {
         };
         let err = match &self.fuel_error {
             _ if !f.has_place() => "",
-            None if f.api_key.trim().is_empty() => tr(lang, "API key missing"),
             None if self.fuel_updated.is_some() && self.fuel_stations.is_empty() => tr(lang, "No station nearby"),
-            None if fuel::is_demo_key(&f.api_key) => tr(lang, "Demo prices"),
             None => "",
-            Some(FuelError::Key) => tr(lang, "API key refused"),
+            Some(FuelError::Busy) => tr(lang, "Busy, retrying"),
             Some(FuelError::Other(_)) => tr(lang, "Offline"),
         };
         let stations: Vec<Value> = fuel::pick(&self.fuel_stations, petrol)
@@ -847,6 +875,7 @@ impl Engine {
                     "a": display_text(&s.street, latin1),
                     "d": (s.dist_km * 10.0).round() as i64,
                     "o": s.open,
+                    "id": s.id,
                     "di": fuel::milli(s.diesel),
                     "b": fuel::milli(petrol(s)),
                 })
@@ -875,6 +904,59 @@ impl Engine {
 
     fn push_fuel(&mut self) {
         let _ = self.device.send(device::Cmd::Fuel(self.device_fuel()));
+    }
+
+    /// The display asked for a station's sketch map: answer from the cache, or
+    /// draw it on a worker thread (tiles come from the disk cache or OpenFreeMap).
+    fn request_map(&mut self, id: String, w: u32, h: u32) {
+        let f = &self.cfg.fuel;
+        let station = self.fuel_stations.iter().find(|s| s.id == id);
+        let Some(st) = station.filter(|s| f.has_place() && (s.lat != 0.0 || s.lng != 0.0)) else {
+            self.send_map(&id, Err("unknown station".into()));
+            return;
+        };
+        let key = format!("{id}/{w}x{h}/{:.5},{:.5}", f.lat, f.lng);
+        if let Some(v) = self.map_cache.get(&key).cloned() {
+            self.send_map(&id, Ok(v));
+            return;
+        }
+        let (home, at) = ((f.lat, f.lng), (st.lat, st.lng));
+        let tiles = self.map_tiles.clone();
+        let http = self.http.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let mut guard = tiles.lock().unwrap_or_else(|e| e.into_inner());
+            let tiles = guard.get_or_insert_with(map::Tiles::new);
+            let started = Instant::now();
+            let result = map::render(tiles, &http, home, at, w, h).map_err(|e| e.to_string());
+            match &result {
+                Ok(v) => log::info!("map for {id}: {} bytes in {:?}", v["r"].as_str().map_or(0, str::len), started.elapsed()),
+                Err(e) => log::warn!("map for {id}: {e}"),
+            }
+            let _ = tx.send(Msg::Map { key, id, result });
+        });
+    }
+
+    fn on_map(&mut self, key: String, id: String, result: Result<Value, String>) {
+        if let Ok(v) = &result {
+            if self.map_cache.len() > 24 {
+                self.map_cache.clear();
+            }
+            self.map_cache.insert(key, v.clone());
+        }
+        self.send_map(&id, result);
+    }
+
+    fn send_map(&self, id: &str, result: Result<Value, String>) {
+        let msg = match result {
+            Ok(mut v) => {
+                v["t"] = json!("map");
+                v["id"] = json!(id);
+                v
+            }
+            Err(_) => json!({"t": "map", "id": id, "err": display_text(tr(self.lang(), "Offline"), self.display_latin1())}),
+        };
+        let _ = self.device.send(device::Cmd::Send(msg));
     }
 
     // ---------------------------------------------------------------- power --
@@ -1047,11 +1129,10 @@ impl Engine {
             costs: self.cost_summary.clone(),
             paired: self.paired,
             fuel: FuelStatus {
-                active: self.cfg.fuel.ready(),
+                active: self.cfg.fuel.has_place(),
                 loading: self.fuel_in_flight && self.fuel_updated.is_none(),
                 stations: self.fuel_stations.len(),
                 error: self.fuel_error.as_ref().map(|e| e.to_string()),
-                key_refused: self.fuel_error == Some(FuelError::Key),
                 updated_at: self.fuel_updated,
             },
         };
