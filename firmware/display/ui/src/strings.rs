@@ -208,7 +208,11 @@ const DE: [&str; 65] = [
 ];
 
 pub fn tr(lang: Lang, s: S) -> &'static str {
-    if lang == Lang::De { DE[s as usize] } else { EN[s as usize] }
+    if lang == Lang::De {
+        DE[s as usize]
+    } else {
+        EN[s as usize]
+    }
 }
 
 /// Fills `%s` / `%d` placeholders in order (the texts keep their C format strings).

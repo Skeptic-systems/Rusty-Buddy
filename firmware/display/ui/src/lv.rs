@@ -30,11 +30,21 @@ impl<T> G<T> {
 
 // ------------------------------------------------------------------ values --
 
-pub const RADIUS_CIRCLE: i32 = 0x7FFF;
+// The coordinate macros of lv_area.h (LVGL 9), which bindgen cannot translate.
 const COORD_TYPE_SPEC: i32 = 1 << 29;
-pub const SIZE_CONTENT: i32 = 2001 | COORD_TYPE_SPEC;
+const COORD_MAX: i32 = (1 << 29) - 1;
+const PCT_POS_MAX: i32 = (COORD_MAX - 1) / 2;
+pub const RADIUS_CIRCLE: i32 = 0x7FFF;
+pub const SIZE_CONTENT: i32 = COORD_MAX | COORD_TYPE_SPEC;
 pub const fn pct(x: i32) -> i32 {
-    if x < 0 { (1000 - x) | COORD_TYPE_SPEC } else { x | COORD_TYPE_SPEC }
+    let v = if x < 0 {
+        PCT_POS_MAX - if x > -PCT_POS_MAX { x } else { -PCT_POS_MAX }
+    } else if x < PCT_POS_MAX {
+        x
+    } else {
+        PCT_POS_MAX
+    };
+    v | COORD_TYPE_SPEC
 }
 pub const OPA_TRANSP: u8 = 0;
 pub const OPA_10: u8 = 25;
@@ -49,7 +59,16 @@ pub const OPA_90: u8 = 229;
 pub const OPA_COVER: u8 = 255;
 
 pub fn c(hex: u32) -> lv_color_t {
-    lv_color_t { blue: (hex & 0xFF) as u8, green: ((hex >> 8) & 0xFF) as u8, red: ((hex >> 16) & 0xFF) as u8 }
+    lv_color_t {
+        blue: (hex & 0xFF) as u8,
+        green: ((hex >> 8) & 0xFF) as u8,
+        red: ((hex >> 16) & 0xFF) as u8,
+    }
+}
+
+/// The background colour set on an object (LVGL's getter is an inline function).
+pub fn style_bg_color(o: Obj) -> u32 {
+    unsafe { hex(lv_obj_get_style_prop(o, 0, LV_STYLE_BG_COLOR as _).color) }
 }
 
 pub fn hex(c: lv_color_t) -> u32 {
@@ -63,6 +82,11 @@ pub fn lighten(color: u32, lvl: u8) -> u32 {
 
 pub fn pt(x: i32, y: i32) -> lv_point_t {
     lv_point_t { x, y }
+}
+
+/// A point from float coordinates, rounded.
+pub fn ptf(x: f32, y: f32) -> lv_point_t {
+    pt(lround(x), lround(y))
 }
 
 pub fn area(x1: i32, y1: i32, x2: i32, y2: i32) -> lv_area_t {
@@ -96,7 +120,10 @@ pub fn trigo_cos(deg: i32) -> i32 {
 /// Point at `deg` (clockwise from the right, as LVGL counts) on a circle of radius `r`.
 pub fn polar(c: lv_point_t, r: i32, deg: i32) -> lv_point_t {
     let deg = deg % 360;
-    pt(c.x + ((r * trigo_cos(deg)) >> LV_TRIGO_SHIFT), c.y + ((r * trigo_sin(deg)) >> LV_TRIGO_SHIFT))
+    pt(
+        c.x + ((r * trigo_cos(deg)) >> LV_TRIGO_SHIFT),
+        c.y + ((r * trigo_sin(deg)) >> LV_TRIGO_SHIFT),
+    )
 }
 
 // -------------------------------------------------------------------- text --
@@ -256,21 +283,46 @@ pub fn clickable(o: Obj, yes: bool) {
 
 // ------------------------------------------------------------------- draw --
 
-pub fn draw_arc(layer: Layer, c: lv_point_t, r: i32, w: i32, from: i32, to: i32, color: u32, opa: u8, rounded: bool) {
+pub fn draw_arc(
+    layer: Layer,
+    c: lv_point_t,
+    r: i32,
+    w: i32,
+    from: i32,
+    to: i32,
+    color: u32,
+    opa: u8,
+    rounded: bool,
+) {
     if to - from < 1 {
         return;
     }
+    draw_arc_exact(layer, c, r, w, from % 360, to % 360, color, opa, rounded);
+}
+
+/// An arc with the angles as given (0..360 is a full ring).
+pub fn draw_arc_exact(
+    layer: Layer,
+    c: lv_point_t,
+    r: i32,
+    w: i32,
+    from: i32,
+    to: i32,
+    color: u32,
+    opa: u8,
+    rounded: bool,
+) {
     unsafe {
         let mut a = lv_draw_arc_dsc_t::default();
         lv_draw_arc_dsc_init(&mut a);
         a.center = c;
         a.radius = r as u16 as _;
         a.width = w as _;
-        a.start_angle = (from % 360) as _;
-        a.end_angle = (to % 360) as _;
+        a.start_angle = from as _;
+        a.end_angle = to as _;
         a.color = self::c(color);
         a.opa = opa;
-        a.set_rounded(rounded as _);
+        rb_arc_rounded(&mut a, rounded);
         lv_draw_arc(layer, &a);
     }
 }
@@ -286,8 +338,7 @@ pub fn draw_line(layer: Layer, p1: lv_point_t, p2: lv_point_t, w: i32, color: u3
         l.width = w;
         l.color = c(color);
         l.opa = opa;
-        l.set_round_start(1);
-        l.set_round_end(1);
+        rb_line_round(&mut l, true);
         lv_draw_line(layer, &l);
     }
 }
@@ -304,7 +355,15 @@ pub fn draw_disc(layer: Layer, ctr: lv_point_t, r: i32, color: u32, opa: u8) {
     }
 }
 
-pub fn draw_box(layer: Layer, a: &lv_area_t, radius: i32, bg: u32, bg_opa: u8, border: i32, border_color: u32) {
+pub fn draw_box(
+    layer: Layer,
+    a: &lv_area_t,
+    radius: i32,
+    bg: u32,
+    bg_opa: u8,
+    border: i32,
+    border_color: u32,
+) {
     unsafe {
         let mut d = lv_draw_rect_dsc_t::default();
         lv_draw_rect_dsc_init(&mut d);
@@ -320,7 +379,15 @@ pub fn draw_box(layer: Layer, a: &lv_area_t, radius: i32, bg: u32, bg_opa: u8, b
     }
 }
 
-pub fn draw_text(layer: Layer, a: &lv_area_t, font: Font, color: u32, opa: u8, text: &str, align: lv_text_align_t) {
+pub fn draw_text(
+    layer: Layer,
+    a: &lv_area_t,
+    font: Font,
+    color: u32,
+    opa: u8,
+    text: &str,
+    align: lv_text_align_t,
+) {
     let t = cstr(text);
     unsafe {
         let mut l = lv_draw_label_dsc_t::default();
@@ -331,7 +398,7 @@ pub fn draw_text(layer: Layer, a: &lv_area_t, font: Font, color: u32, opa: u8, t
         l.align = align;
         l.text = t.as_ptr().cast();
         // The text is copied for deferred drawing only with text_local set.
-        l.set_text_local(1);
+        rb_label_text_local(&mut l, true);
         lv_draw_label(layer, &l, a);
     }
 }
@@ -343,4 +410,144 @@ pub fn font_height(f: Font) -> i32 {
 /// Rounds like C's lroundf.
 pub fn lround(v: f32) -> i32 {
     libm::roundf(v) as i32
+}
+
+// ------------------------------------------------------------------ layout --
+
+pub fn width(o: Obj, w: i32) {
+    unsafe { lv_obj_set_width(o, w) }
+}
+
+pub fn height(o: Obj, h: i32) {
+    unsafe { lv_obj_set_height(o, h) }
+}
+
+pub fn pad_hor(o: Obj, p: i32) {
+    unsafe {
+        lv_obj_set_style_pad_left(o, p, 0);
+        lv_obj_set_style_pad_right(o, p, 0);
+    }
+}
+
+pub fn pad_ver(o: Obj, p: i32) {
+    unsafe {
+        lv_obj_set_style_pad_top(o, p, 0);
+        lv_obj_set_style_pad_bottom(o, p, 0);
+    }
+}
+
+pub fn pad_row(o: Obj, p: i32) {
+    unsafe { lv_obj_set_style_pad_row(o, p, 0) }
+}
+
+pub fn pad_column(o: Obj, p: i32) {
+    unsafe { lv_obj_set_style_pad_column(o, p, 0) }
+}
+
+pub fn pad_gap(o: Obj, p: i32) {
+    pad_row(o, p);
+    pad_column(o, p);
+}
+
+pub fn flex_col(o: Obj) {
+    unsafe { lv_obj_set_flex_flow(o, LV_FLEX_FLOW_COLUMN as _) }
+}
+
+pub fn flex_row(o: Obj) {
+    unsafe { lv_obj_set_flex_flow(o, LV_FLEX_FLOW_ROW as _) }
+}
+
+pub fn flex_flow(o: Obj, f: lv_flex_flow_t) {
+    unsafe { lv_obj_set_flex_flow(o, f) }
+}
+
+pub fn flex_align(o: Obj, main: lv_flex_align_t, cross: lv_flex_align_t, track: lv_flex_align_t) {
+    unsafe { lv_obj_set_flex_align(o, main, cross, track) }
+}
+
+pub fn grow(o: Obj, g: u8) {
+    unsafe { lv_obj_set_flex_grow(o, g) }
+}
+
+pub fn long_mode(l: Obj, m: lv_label_long_mode_t) {
+    unsafe { lv_label_set_long_mode(l, m) }
+}
+
+pub fn text_align(o: Obj, a: lv_text_align_t) {
+    unsafe { lv_obj_set_style_text_align(o, a, 0) }
+}
+
+pub fn add_flag(o: Obj, f: lv_obj_flag_t) {
+    unsafe { lv_obj_add_flag(o, f) }
+}
+
+pub fn remove_flag(o: Obj, f: lv_obj_flag_t) {
+    unsafe { lv_obj_remove_flag(o, f) }
+}
+
+pub fn ext_click(o: Obj, px: i32) {
+    unsafe { lv_obj_set_ext_click_area(o, px) }
+}
+
+pub fn parent(o: Obj) -> Obj {
+    unsafe { lv_obj_get_parent(o) }
+}
+
+pub fn set_parent(o: Obj, p: Obj) {
+    unsafe { lv_obj_set_parent(o, p) }
+}
+
+pub fn clean(o: Obj) {
+    unsafe { lv_obj_clean(o) }
+}
+
+pub fn delete(o: Obj) {
+    if !o.is_null() {
+        unsafe { lv_obj_delete(o) }
+    }
+}
+
+pub fn screen() -> Obj {
+    unsafe { lv_obj_create(core::ptr::null_mut()) }
+}
+
+pub fn active_screen() -> Obj {
+    unsafe { lv_screen_active() }
+}
+
+pub fn load_screen(s: Obj) {
+    unsafe { lv_screen_load(s) }
+}
+
+/// LVGL symbol constants (`LV_SYMBOL_*`) come as NUL-terminated byte strings.
+pub fn sym(s: &'static [u8]) -> &'static str {
+    let s = s.strip_suffix(&[0]).unwrap_or(s);
+    core::str::from_utf8(s).unwrap_or("")
+}
+
+pub fn timer(cb: unsafe extern "C" fn(*mut lv_timer_t), period: u32) -> *mut lv_timer_t {
+    unsafe { lv_timer_create(Some(cb), period, core::ptr::null_mut()) }
+}
+
+pub fn timer_delete(t: &mut *mut lv_timer_t) {
+    if !t.is_null() {
+        unsafe { lv_timer_delete(*t) };
+        *t = core::ptr::null_mut();
+    }
+}
+
+pub const NULL: *mut c_void = core::ptr::null_mut();
+
+/// Room for an LVGL struct that bindgen cannot describe on every host (structs with
+/// bitfields come out opaque on MSVC). Big enough and aligned; LVGL initialises it.
+#[repr(C, align(8))]
+pub struct Raw<const N: usize>([u8; N]);
+
+impl<const N: usize> Raw<N> {
+    pub const fn new() -> Self {
+        Raw([0; N])
+    }
+    pub fn ptr<T>(&mut self) -> *mut T {
+        self.0.as_mut_ptr() as *mut T
+    }
 }

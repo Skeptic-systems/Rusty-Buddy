@@ -2,6 +2,47 @@
 //! `firmware/include/lv_conf.h`. On the PC (simulator) this crate also compiles
 //! LVGL; on the ESP32 the firmware build links the LVGL it compiles itself.
 #![no_std]
-#![allow(warnings, unsafe_op_in_unsafe_fn, non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code, clippy::all)]
+#![allow(
+    warnings,
+    unsafe_op_in_unsafe_fn,
+    non_upper_case_globals,
+    non_camel_case_types,
+    non_snake_case,
+    dead_code,
+    clippy::all
+)]
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+
+// The bitfields Rust writes. bindgen's accessors assume the GCC layout, which is right
+// on the ESP32; on MSVC hosts small C setters (bitfields.c) do it instead.
+#[cfg(msvc_bitfields)]
+unsafe extern "C" {
+    pub fn rb_line_round(d: *mut lv_draw_line_dsc_t, on: bool);
+    pub fn rb_arc_rounded(d: *mut lv_draw_arc_dsc_t, on: bool);
+    pub fn rb_label_text_local(d: *mut lv_draw_label_dsc_t, on: bool);
+    pub fn rb_layer_clip(layer: *mut lv_layer_t) -> lv_area_t;
+    pub fn rb_layer_set_clip(layer: *mut lv_layer_t, a: *const lv_area_t);
+}
+
+#[cfg(not(msvc_bitfields))]
+pub unsafe fn rb_line_round(d: *mut lv_draw_line_dsc_t, on: bool) {
+    (*d).set_round_start(on as u8);
+    (*d).set_round_end(on as u8);
+}
+#[cfg(not(msvc_bitfields))]
+pub unsafe fn rb_arc_rounded(d: *mut lv_draw_arc_dsc_t, on: bool) {
+    (*d).set_rounded(on as u8);
+}
+#[cfg(not(msvc_bitfields))]
+pub unsafe fn rb_label_text_local(d: *mut lv_draw_label_dsc_t, on: bool) {
+    (*d).set_text_local(on as u8);
+}
+#[cfg(not(msvc_bitfields))]
+pub unsafe fn rb_layer_clip(layer: *mut lv_layer_t) -> lv_area_t {
+    (*layer)._clip_area
+}
+#[cfg(not(msvc_bitfields))]
+pub unsafe fn rb_layer_set_clip(layer: *mut lv_layer_t, a: *const lv_area_t) {
+    (*layer)._clip_area = *a;
+}
