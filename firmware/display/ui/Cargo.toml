@@ -1,0 +1,12 @@
+[package]
+name = "rb-ui"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The Rusty Buddy display: protocol, state and the whole LVGL user interface"
+
+[dependencies]
+lvgl-sys = { path = "../lvgl-sys" }
+libm = "0.2"
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }

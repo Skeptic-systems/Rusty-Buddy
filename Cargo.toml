@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["app"]
+# The display firmware is its own workspace (it also builds for the ESP32).
+exclude = ["firmware"]
 
 [profile.release]
 opt-level = 3
