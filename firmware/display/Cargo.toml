@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["lvgl-sys", "ui", "sim"]
+members = ["lvgl-sys", "ui", "sim", "firmware"]
+default-members = ["lvgl-sys", "ui", "sim"]
 
 [workspace.package]
 edition = "2024"

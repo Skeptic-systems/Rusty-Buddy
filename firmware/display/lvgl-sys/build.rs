@@ -65,6 +65,30 @@ fn main() {
     } else {
         format!("--target={target}")
     });
+    // For the ESP32 the C library headers come from the GCC toolchain PlatformIO builds
+    // the firmware with (or the one espup installed); RB_XTENSA_SYSROOT overrides.
+    if xtensa {
+        println!("cargo:rerun-if-env-changed=RB_XTENSA_SYSROOT");
+        let home = PathBuf::from(
+            env::var("USERPROFILE")
+                .or_else(|_| env::var("HOME"))
+                .unwrap_or_default(),
+        );
+        let sysroot = env::var("RB_XTENSA_SYSROOT")
+            .map(PathBuf::from)
+            .ok()
+            .into_iter()
+            .chain([
+                home.join(".platformio/packages/toolchain-xtensa-esp32s3/xtensa-esp32s3-elf"),
+                home.join(".rustup/toolchains/esp/xtensa-esp-elf/xtensa-esp-elf"),
+            ]);
+        let sysroot = sysroot
+            .into_iter()
+            .find(|p| p.join("include/stdint.h").exists())
+            .expect("no xtensa C headers found: install PlatformIO's esp32 platform or set RB_XTENSA_SYSROOT");
+        clang.push("-isystem".into());
+        clang.push(sysroot.join("include").display().to_string());
+    }
     // libclang does not find the MSVC / Windows SDK headers on its own; take the
     // INCLUDE list cc found for the C compiler.
     if target.contains("msvc") {

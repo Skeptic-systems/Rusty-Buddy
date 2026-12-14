@@ -7,5 +7,5 @@ description = "Raw bindings to LVGL 9.2 (firmware/lvgl) with Rusty Buddy's lv_co
 links = "lvgl"
 
 [build-dependencies]
-bindgen = "0.71"
+bindgen = "0.72"
 cc = "1"

@@ -1,6 +1,6 @@
 //! Headless renderer for the Rusty Buddy UI: draws screens into memory and writes PPM
 //! screenshots. Used to check layouts without the hardware. Same scenario as the C++
-//! simulator (firmware/sim/sim.cpp), so the shots can be compared side by side.
+//! simulator had (sim.cpp, removed), so old and new shots can be compared side by side.
 //!   rb-sim <out_prefix> <landscape:0|1> <lang:en|de>
 
 use std::fs;
@@ -101,7 +101,7 @@ fn swipe(x: i32, y0: i32, y1: i32) {
 }
 
 /// The display asks the app for a station map; the sim answers from
-/// firmware/sim/map-<w>x<h>.txt (first line "hx hy sx sy mpx", second the line string).
+/// sim/maps/map-<w>x<h>.txt (first line "hx hy sx sy mpx", second the line string).
 fn map_request(id: &str, w: i32, h: i32) {
     *MAP_REQ.get() = (id.into(), w, h);
     println!("map request {id} {w}x{h}");
@@ -109,7 +109,7 @@ fn map_request(id: &str, w: i32, h: i32) {
 
 fn map_answer() {
     let (id, w, h) = MAP_REQ.get().clone();
-    let path = format!("{}/../../sim/map-{w}x{h}.txt", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/maps/map-{w}x{h}.txt", env!("CARGO_MANIFEST_DIR"));
     let Ok(text) = fs::read_to_string(&path) else {
         println!("no {path}");
         return;

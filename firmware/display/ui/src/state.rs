@@ -37,7 +37,7 @@ pub struct Provider {
     pub windows: Vec<UsageWindow>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Lang {
     #[default]
     En,

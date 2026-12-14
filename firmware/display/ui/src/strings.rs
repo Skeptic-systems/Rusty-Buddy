@@ -1,4 +1,4 @@
-//! Every text on the display, in English and German (ported 1:1 from ui.cpp).
+//! Every text on the display, in English and German (ported 1:1 from the former C++ ui.cpp).
 
 use crate::state::Lang;
 
