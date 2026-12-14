@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const SEARCH_URL: &str = "https://api.tankpuls.de/api/stations/search";
+/// Most stations per request; the service answers 400 above 100.
+const SEARCH_LIMIT: &str = "100";
 /// Shown wherever the prices are: the licence asks for the source.
 pub const SOURCE: &str = "MTS-K via Tankerkönig (CC BY 4.0) · TankPuls";
 const PLACES_URL: &str = "https://photon.komoot.io/api/";
@@ -151,7 +153,7 @@ pub fn stations(http: &ureq::Agent, lat: f64, lng: f64, radius_km: f64) -> Resul
             .query("lng", format!("{lng:.5}"))
             .query("rad", format!("{:.1}", radius_km.clamp(1.0, 25.0)))
             .query("fuel", name)
-            .query("limit", "200")
+            .query("limit", SEARCH_LIMIT)
             .call();
         let mut resp = resp.map_err(|e| FuelError::Other(format!("offline ({e})")))?;
         match resp.status().as_u16() {
