@@ -84,11 +84,13 @@ pub struct FuelConfig {
     pub lng: f64,
     pub radius_km: f64,
     pub petrol: Petrol,
+    /// The user's own free Tankerkönig API key.
+    pub api_key: String,
 }
 
 impl Default for FuelConfig {
     fn default() -> Self {
-        Self { place: String::new(), lat: 0.0, lng: 0.0, radius_km: 5.0, petrol: Petrol::E5 }
+        Self { place: String::new(), lat: 0.0, lng: 0.0, radius_km: 5.0, petrol: Petrol::E5, api_key: String::new() }
     }
 }
 
@@ -223,6 +225,7 @@ impl Config {
         self.display.brightness = self.display.brightness.max(8);
         self.display.rotation &= 3;
         self.display.idle_timeout_secs = self.display.idle_timeout_secs.clamp(15, 3600);
+        self.fuel.api_key = self.fuel.api_key.trim().to_string();
         self.fuel.radius_km = if self.fuel.radius_km.is_finite() { self.fuel.radius_km.clamp(1.0, 25.0) } else { 5.0 };
         self.time.rounding_min = self.time.rounding_min.min(60);
         self

@@ -37,7 +37,7 @@ const COST_SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
 const FIRST_COST_SCAN: Duration = Duration::from_secs(4);
 /// Days of cost history sent to the display.
 const DEVICE_COST_DAYS: usize = 14;
-/// Fuel prices: one reading (three requests) every five minutes, like the source asks of home displays.
+/// Fuel prices: one reading every five minutes, like Tankerkönig asks of home displays.
 const FUEL_EVERY: Duration = Duration::from_secs(5 * 60);
 /// After "too many requests", wait longer.
 const FUEL_BUSY_RETRY: Duration = Duration::from_secs(15 * 60);
@@ -195,7 +195,7 @@ fn fuel_source(cfg: &Config) -> String {
     if !f.has_place() {
         return String::new();
     }
-    format!("{:.5}/{:.5}/{:.1}", f.lat, f.lng, f.radius_km)
+    format!("{:.5}/{:.5}/{:.1}/{}", f.lat, f.lng, f.radius_km, f.api_key.trim())
 }
 
 fn notify(summary: &str, body: &str) {
@@ -851,12 +851,12 @@ impl Engine {
             return;
         }
         self.fuel_in_flight = true;
-        let (lat, lng, radius) = (f.lat, f.lng, f.radius_km);
+        let (lat, lng, radius, key) = (f.lat, f.lng, f.radius_km, f.api_key.clone());
         let source = self.fuel_source.clone();
         let http = self.http.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let result = fuel::stations(&http, lat, lng, radius);
+            let result = fuel::stations(&http, &key, lat, lng, radius);
             let _ = tx.send(Msg::Fuel { source, result });
         });
     }
@@ -880,7 +880,9 @@ impl Engine {
                 self.fuel_next = Instant::now() + FUEL_EVERY + jitter;
             }
             Err(e) => {
-                log::warn!("fuel prices: {e}");
+                if e != FuelError::NoKey {
+                    log::warn!("fuel prices: {e}");
+                }
                 self.fuel_next = Instant::now() + if e == FuelError::Busy { FUEL_BUSY_RETRY } else { FUEL_EVERY } + jitter;
                 self.fuel_error = Some(e);
             }
@@ -903,6 +905,8 @@ impl Engine {
             None if self.fuel_updated.is_some() && self.fuel_stations.is_empty() => tr(lang, "No station nearby"),
             None => "",
             Some(FuelError::Busy) => tr(lang, "Busy, retrying"),
+            Some(FuelError::NoKey) => tr(lang, "No API key"),
+            Some(FuelError::BadKey(_)) => tr(lang, "API key invalid"),
             Some(FuelError::Other(_)) => tr(lang, "Offline"),
         };
         let stations: Vec<Value> = fuel::pick(&self.fuel_stations, petrol)

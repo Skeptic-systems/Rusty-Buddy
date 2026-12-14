@@ -180,7 +180,18 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "No address found. Try the street with the town." => "Keine Adresse gefunden. Versuch es mit Straße und Ort.",
         "Type your address; pick it from the list." => "Tipp deine Adresse ein und wähl sie aus der Liste.",
         "No station nearby" => "Keine Tankstelle",
-        "No account or key needed. Germany only." => "Kein Konto und kein Schlüssel nötig. Nur Deutschland.",
+        "Germany only." => "Nur Deutschland.",
+        "API key" => "API-Schlüssel",
+        "Enter your Tankerkönig API key below." => "Trag unten deinen API-Schlüssel von Tankerkönig ein.",
+        "That is not a Tankerkönig key yet (8-4-4-4-12 characters)." => {
+            "Das ist noch kein Tankerkönig-Schlüssel (8-4-4-4-12 Zeichen)."
+        }
+        "Free from Tankerkönig: register once and the key comes by e-mail." => {
+            "Kostenlos bei Tankerkönig: einmal registrieren, der Schlüssel kommt per E-Mail."
+        }
+        "Get a key" => "Schlüssel holen",
+        "No API key" => "Kein API-Schlüssel",
+        "API key invalid" => "API-Schlüssel ungültig",
         "Prices:" => "Preise:",
         // time tracking
         "Time" => "Zeit",

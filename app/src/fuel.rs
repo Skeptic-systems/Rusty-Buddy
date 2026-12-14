@@ -1,9 +1,9 @@
 //! Fuel prices around the user's place, for the "Fuel" app on the display.
 //!
-//! Prices: TankPuls, which passes on the official prices of the German
-//! Markttransparenzstelle für Kraftstoffe (MTS-K, via Tankerkönig, CC BY 4.0).
-//! Reading needs no account and no key: 60 list requests per minute and IP. The app
-//! asks three times (diesel, E5, E10) every five minutes, never on round times.
+//! Prices: Tankerkönig, which passes on the official prices of the German
+//! Markttransparenzstelle für Kraftstoffe (MTS-K, CC BY 4.0). Every user needs a
+//! free personal API key from Tankerkönig. The app asks once (all fuels) every five
+//! minutes, never on round times, as Tankerkönig asks of home displays.
 //!
 //! Addresses: Photon (komoot, OpenStreetMap data), which is made for search-as-you-type.
 
@@ -12,11 +12,11 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-const SEARCH_URL: &str = "https://api.tankpuls.de/api/stations/search";
-/// Most stations per request; the service answers 400 above 100.
-const SEARCH_LIMIT: &str = "100";
+const LIST_URL: &str = "https://creativecommons.tankerkoenig.de/json/list.php";
+/// Where people get their free API key.
+pub const KEY_URL: &str = "https://onboarding.tankerkoenig.de/";
 /// Shown wherever the prices are: the licence asks for the source.
-pub const SOURCE: &str = "MTS-K via Tankerkönig (CC BY 4.0) · TankPuls";
+pub const SOURCE: &str = "MTS-K via Tankerkönig (CC BY 4.0)";
 const PLACES_URL: &str = "https://photon.komoot.io/api/";
 /// Germany, roughly: MTS-K only covers German stations.
 const DE_BBOX: &str = "5.8,47.2,15.1,55.1";
@@ -121,6 +121,10 @@ pub struct Station {
 pub enum FuelError {
     /// Too many requests from this IP for now; try again later.
     Busy,
+    /// No API key entered yet, or not in Tankerkönig's format.
+    NoKey,
+    /// Tankerkönig does not know the key (its own message).
+    BadKey(String),
     Other(String),
 }
 
@@ -130,81 +134,83 @@ impl std::fmt::Display for FuelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             FuelError::Busy => f.write_str("price service busy"),
+            FuelError::NoKey => f.write_str("no API key"),
+            FuelError::BadKey(e) => f.write_str(e),
             FuelError::Other(e) => f.write_str(e),
         }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Fuel {
-    Diesel,
-    E5,
-    E10,
+/// Tankerkönig keys look like a UUID: 8-4-4-4-12 hex digits.
+pub fn valid_key(key: &str) -> bool {
+    let key = key.trim();
+    key.len() == 36
+        && key.char_indices().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { c == '-' } else { c.is_ascii_hexdigit() })
 }
 
-/// Every station within `radius_km` with its current diesel, E5 and E10 prices
-/// (one request per fuel, merged by station).
-pub fn stations(http: &ureq::Agent, lat: f64, lng: f64, radius_km: f64) -> Result<Vec<Station>, FuelError> {
+/// Every station within `radius_km` with its current diesel, E5 and E10 prices,
+/// nearest first. A missing or malformed key is not sent at all.
+pub fn stations(http: &ureq::Agent, key: &str, lat: f64, lng: f64, radius_km: f64) -> Result<Vec<Station>, FuelError> {
+    let key = key.trim();
+    if !valid_key(key) {
+        return Err(FuelError::NoKey);
+    }
+    let resp = http
+        .get(LIST_URL)
+        .query("lat", format!("{lat:.5}"))
+        .query("lng", format!("{lng:.5}"))
+        .query("rad", format!("{:.1}", radius_km.clamp(1.0, 25.0)))
+        .query("sort", "dist")
+        .query("type", "all")
+        .query("apikey", key)
+        .call();
+    let mut resp = resp.map_err(|e| FuelError::Other(format!("offline ({e})")))?;
+    match resp.status().as_u16() {
+        200..=299 => {}
+        429 | 503 => return Err(FuelError::Busy),
+        code => return Err(FuelError::Other(format!("price service answered {code}"))),
+    }
+    let v: Value = resp.body_mut().read_json().map_err(|e| FuelError::Other(format!("bad answer ({e})")))?;
+    parse_stations(&v)
+}
+
+/// Tankerkönig's `list.php` answer. Errors come with status 200 and `"ok": false`.
+fn parse_stations(v: &Value) -> Result<Vec<Station>, FuelError> {
+    if v["ok"].as_bool() != Some(true) {
+        let msg = v["message"].as_str().unwrap_or("bad answer").trim().to_string();
+        let lower = msg.to_lowercase();
+        return Err(if lower.contains("key") { FuelError::BadKey(msg) } else { FuelError::Other(msg) });
+    }
+    // Prices come in euros; a fuel the station does not sell is `false` or `null`.
+    let price = |p: &Value| p.as_f64().filter(|p| *p > 0.3 && *p < 9.0);
     let mut out: Vec<Station> = Vec::new();
-    for (fuel, name) in [(Fuel::Diesel, "diesel"), (Fuel::E5, "e5"), (Fuel::E10, "e10")] {
-        let resp = http
-            .get(SEARCH_URL)
-            .query("lat", format!("{lat:.5}"))
-            .query("lng", format!("{lng:.5}"))
-            .query("rad", format!("{:.1}", radius_km.clamp(1.0, 25.0)))
-            .query("fuel", name)
-            .query("limit", SEARCH_LIMIT)
-            .call();
-        let mut resp = resp.map_err(|e| FuelError::Other(format!("offline ({e})")))?;
-        match resp.status().as_u16() {
-            200..=299 => {}
-            429 => return Err(FuelError::Busy),
-            code => return Err(FuelError::Other(format!("price service answered {code}"))),
+    for s in v["stations"].as_array().into_iter().flatten() {
+        let Some(id) = s["id"].as_str() else { continue };
+        if out.iter().any(|x| x.id == id) {
+            continue;
         }
-        let v: Value = resp.body_mut().read_json().map_err(|e| FuelError::Other(format!("bad answer ({e})")))?;
-        merge(&mut out, &v, fuel);
+        let street = s["street"].as_str().unwrap_or("").trim();
+        let number = s["houseNumber"].as_str().unwrap_or("").trim();
+        let street = if number.is_empty() || street.ends_with(number) { street.to_string() } else { format!("{street} {number}") };
+        out.push(Station {
+            id: id.to_string(),
+            short: short_name(
+                s["brand"].as_str().unwrap_or(""),
+                s["name"].as_str().unwrap_or(""),
+                s["place"].as_str().unwrap_or(""),
+            ),
+            street: street_line(&street),
+            dist_km: s["dist"].as_f64().unwrap_or(0.0),
+            open: s["isOpen"].as_bool().unwrap_or(false),
+            diesel: price(&s["diesel"]),
+            e5: price(&s["e5"]),
+            e10: price(&s["e10"]),
+            lat: s["lat"].as_f64().unwrap_or(0.0),
+            lng: s["lng"].as_f64().unwrap_or(0.0),
+        });
     }
     out.sort_by(|a, b| a.dist_km.total_cmp(&b.dist_km));
     Ok(out)
-}
-
-/// Adds one fuel's answer to the stations found so far.
-fn merge(out: &mut Vec<Station>, v: &Value, fuel: Fuel) {
-    for s in v["items"].as_array().into_iter().flatten() {
-        let Some(id) = s["id"].as_str() else { continue };
-        let open = s["status"].as_str() == Some("open");
-        // tenths of a cent: 2199 = 2,199 EUR
-        let price = s["priceCents"].as_f64().map(|p| p / 1000.0).filter(|p| *p > 0.3 && *p < 9.0);
-        let i = match out.iter().position(|x| x.id == id) {
-            Some(i) => i,
-            None => {
-                out.push(Station {
-                    id: id.to_string(),
-                    short: short_name(
-                        s["brandName"].as_str().unwrap_or(""),
-                        s["name"].as_str().unwrap_or(""),
-                        s["city"].as_str().unwrap_or(""),
-                    ),
-                    street: street_line(s["street"].as_str().unwrap_or("")),
-                    dist_km: s["distanceM"].as_f64().unwrap_or(0.0) / 1000.0,
-                    open,
-                    diesel: None,
-                    e5: None,
-                    e10: None,
-                    lat: s["lat"].as_f64().unwrap_or(0.0),
-                    lng: s["lng"].as_f64().unwrap_or(0.0),
-                });
-                out.len() - 1
-            }
-        };
-        let st = &mut out[i];
-        st.open |= open;
-        match fuel {
-            Fuel::Diesel => st.diesel = price,
-            Fuel::E5 => st.e5 = price,
-            Fuel::E10 => st.e10 = price,
-        }
-    }
 }
 
 /// "Aral", "Shell", "Total", or the station's own name for independents
@@ -451,27 +457,41 @@ mod tests {
     }
 
     #[test]
-    fn merges_one_answer_per_fuel() {
-        let diesel: Value = serde_json::from_str(
-            r#"{"count":2,"items":[
-              {"id":"a","name":"Aral Tankstelle","brandName":"Aral","street":"Am Europakanal 26","city":"Erlangen","status":"open","distanceM":1520.4,"priceCents":2079},
-              {"id":"b","name":"ELO Erlangen","brandName":"Freie Tankstelle","street":"Schenkstrasse 39","city":"Erlangen","status":"closed","distanceM":315.0,"priceCents":null}]}"#,
+    fn reads_tankerkoenig_answers() {
+        let v: Value = serde_json::from_str(
+            r#"{"ok":true,"license":"CC BY 4.0","data":"MTS-K","status":"ok","stations":[
+              {"id":"b","name":"ELO Erlangen","brand":"ELO","street":"Rathenaustraße","place":"Erlangen","lat":49.58,"lng":11.0,"dist":2.3,"diesel":2.169,"e5":false,"e10":null,"isOpen":false,"houseNumber":"17a","postCode":91052},
+              {"id":"a","name":"Aral Tankstelle","brand":"ARAL","street":"Am Europakanal 26","place":"Erlangen","lat":49.6,"lng":11.0,"dist":1.5,"diesel":2.079,"e5":2.149,"e10":2.089,"isOpen":true,"houseNumber":"26","postCode":91056}]}"#,
         )
         .unwrap();
-        let e5: Value = serde_json::from_str(
-            r#"{"count":1,"items":[{"id":"a","name":"Aral Tankstelle","brandName":"Aral","street":"Am Europakanal 26","city":"Erlangen","status":"open","distanceM":1520.4,"priceCents":2149}]}"#,
-        )
-        .unwrap();
-        let mut out = Vec::new();
-        merge(&mut out, &diesel, Fuel::Diesel);
-        merge(&mut out, &e5, Fuel::E5);
+        let out = parse_stations(&v).unwrap();
         assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, "a");
+        assert_eq!(out[0].street, "Am Europakanal 26");
         assert_eq!(milli(out[0].diesel), 2079);
         assert_eq!(milli(out[0].e5), 2149);
-        assert_eq!(out[0].e10, None);
-        assert!((out[0].dist_km - 1.5204).abs() < 1e-9);
-        assert!(!out[1].open);
+        assert_eq!(milli(out[0].e10), 2089);
+        assert!(out[0].open);
         assert_eq!(out[1].short, "ELO");
+        assert_eq!(out[1].street, "Rathenaustr. 17a");
+        assert_eq!(out[1].e5, None);
+        assert_eq!(out[1].e10, None);
+        assert!(!out[1].open);
+    }
+
+    #[test]
+    fn key_errors() {
+        let bad: Value = serde_json::from_str(r#"{"status":"error","ok":false,"message":"Key existiert nicht oder ist deaktiviert"}"#).unwrap();
+        assert_eq!(parse_stations(&bad), Err(FuelError::BadKey("Key existiert nicht oder ist deaktiviert".into())));
+        let other: Value = serde_json::from_str(r#"{"status":"error","ok":false,"message":"Wartung"}"#).unwrap();
+        assert_eq!(parse_stations(&other), Err(FuelError::Other("Wartung".into())));
+        assert!(valid_key("00000000-0000-0000-0000-000000000002"));
+        assert!(valid_key(" 6c324c4c-A644-4a12-ab01-18ebf7c6088a "));
+        assert!(!valid_key("00000000-0000-0000-0000-00000000000"));
+        assert!(!valid_key("00000000x0000-0000-0000-000000000002"));
+        assert!(!valid_key(""));
+        let http = ureq::Agent::new_with_defaults();
+        assert_eq!(stations(&http, "nope", 49.6, 11.0, 5.0), Err(FuelError::NoKey));
     }
 
     #[test]

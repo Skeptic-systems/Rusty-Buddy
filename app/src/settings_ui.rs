@@ -1428,6 +1428,7 @@ impl SettingsApp {
         let t = |s| tr(lang, s);
         let status = self.status.clone().unwrap_or_default().fuel;
         let place_set = self.cfg.fuel.has_place();
+        let key_set = fuel::valid_key(&self.cfg.fuel.api_key);
         if !place_set {
             self.places.editing = true;
         }
@@ -1436,12 +1437,14 @@ impl SettingsApp {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
-                let color = if status.active && status.error.is_none() { p.accent } else { p.faint };
+                let color = if status.active && key_set && status.error.is_none() { p.accent } else { p.faint };
                 paint_pump(ui.painter(), rect, color);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let (line, color) = if !place_set {
                         (t("Pick your place below.").to_string(), p.muted)
+                    } else if !key_set {
+                        (t("Enter your Tankerkönig API key below.").to_string(), p.muted)
                     } else if let Some(e) = &status.error {
                         (format!("{} ({e})", t("No prices right now")), p.amber)
                     } else if status.loading || status.updated_at.is_none() {
@@ -1470,6 +1473,25 @@ impl SettingsApp {
                     hint(ui, t("On the display: swipe up from the bottom edge and tap Fuel. Prices update every five minutes."));
                 });
             });
+        });
+
+        section(ui, t("API key"));
+        card(ui, |ui| {
+            let key = &mut self.cfg.fuel.api_key;
+            ui.add(
+                egui::TextEdit::singleline(key)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+                    .desired_width(ui.available_width())
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            if !key.trim().is_empty() && !key_set {
+                ui.label(RichText::new(t("That is not a Tankerkönig key yet (8-4-4-4-12 characters).")).color(p.amber));
+            }
+            hint(ui, t("Free from Tankerkönig: register once and the key comes by e-mail."));
+            if ui.button(t("Get a key")).clicked() {
+                let _ = crate::engine::open_url(fuel::KEY_URL);
+            }
         });
 
         section(ui, t("Location"));
@@ -1507,7 +1529,7 @@ impl SettingsApp {
             hint(ui, t("The display shows diesel and this petrol for the stations around you."));
         });
         ui.add_space(4.0);
-        hint(ui, t("No account or key needed. Germany only."));
+        hint(ui, t("Germany only."));
         ui.label(RichText::new(format!("{} {}", t("Prices:"), fuel::SOURCE)).color(p.faint).size(11.5));
     }
 
