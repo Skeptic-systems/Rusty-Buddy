@@ -581,7 +581,7 @@ mod tests {
 #[cfg(test)]
 mod live {
     /// `cargo test live_map -- --ignored`: draws real maps (Erlangen) as samples for the
-    /// display simulator, firmware/sim/map-<w>x<h>.txt.
+    /// display simulator, firmware/display/sim/maps/map-<w>x<h>.txt.
     #[test]
     #[ignore]
     fn live_map() {
@@ -590,7 +590,7 @@ mod live {
         for (w, h) in [(302, 152), (222, 232)] {
             let v = super::render(&mut tiles, &http, (48.1452, 11.4440), (48.1418, 11.4598), w, h).unwrap();
             let text = format!("{} {} {} {} {}\n{}\n", v["hx"], v["hy"], v["sx"], v["sy"], v["mpx"], v["r"].as_str().unwrap());
-            std::fs::write(format!("../firmware/sim/map-{w}x{h}.txt"), text).unwrap();
+            std::fs::write(format!("../firmware/display/sim/maps/map-{w}x{h}.txt"), text).unwrap();
         }
     }
 }

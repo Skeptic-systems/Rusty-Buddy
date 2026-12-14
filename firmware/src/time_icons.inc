@@ -1,6 +1,6 @@
 R"RBICONS(
 # Customer icons for the Time app, drawn with a pen in a 100 x 100 box. The display
-# (ui.cpp) and the desktop app (timesheet.rs) both read this file, so they always match.
+# (firmware/display/ui/src/time.rs) and the desktop app (timesheet.rs) both read this file, so they always match.
 # The order is the icon's number on the wire: only ever add icons at the end.
 #   L x,y,x,y..  pen line          T x,y,x,y  thick pen line
 #   P x,y,..     closed shape, hatched     F x1,y1,x2,y2  box, hatched with a bright top edge

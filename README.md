@@ -39,7 +39,7 @@ For fuel prices, open **Settings → Fuel** and type your address.
 
 ```sh
 cargo build --release              # the desktop app, with the firmware embedded
-cd firmware && pio run             # the display firmware (PlatformIO)
+cd firmware && pio run             # the display firmware (Rust, built and linked by PlatformIO)
 ```
 
 The [details](docs/DETAILS.md) cover how it works, the Linux notes, releases, file locations and the serial protocol.

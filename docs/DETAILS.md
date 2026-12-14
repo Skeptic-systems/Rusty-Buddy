@@ -92,12 +92,16 @@ cargo run -- --costs           # print the estimated API cost of the last 30 day
 
 Linux build dependencies: `libgtk-3-dev libayatana-appindicator3-dev libudev-dev libxdo-dev`.
 
-**Firmware** (PlatformIO; Arduino core with LovyanGFX, LVGL 9 and ArduinoJson):
+**Firmware.** Written in Rust (`firmware/display`): the whole user interface on LVGL 9, the serial protocol, power and link state and the live bridge. PlatformIO builds it for the ESP32-S3 and links it with a thin C++ layer (`firmware/src/main.cpp`: LovyanGFX for panel and touch, the USB serial port, settings in flash). It needs the Espressif Rust toolchain once:
 
 ```sh
 pip install platformio
+cargo install espup && espup install    # Rust for the ESP32-S3 (xtensa)
+git submodule update --init firmware/lvgl
 cd firmware && pio run         # writes firmware/dist/rusty-buddy-fw.bin (merged image, offset 0x0)
 ```
+
+Without hardware, the simulator renders every screen into PPM screenshots: `firmware/display/tools/shots.sh` (Windows needs the Visual Studio C compiler for LVGL). `cargo test -p rb-ui` in `firmware/display` tests the protocol.
 
 The app embeds `firmware/dist/rusty-buddy-fw.bin` when you build it. That image is committed to the repository, because GitHub only builds the desktop app: after changing the firmware, run `pio run` and commit the new image. You can flash from the command line with `rusty-buddy --flash COM5` (or `/dev/ttyACM0`), or during development with `pio run -t upload`.
 

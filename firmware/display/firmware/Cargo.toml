@@ -1,0 +1,16 @@
+[package]
+name = "rb-firmware"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The Rusty Buddy firmware logic as a static library for the ESP32-S3 (linked by PlatformIO)"
+
+[lib]
+crate-type = ["staticlib"]
+# Only for the ESP32: on the PC its panic handler and allocator would clash with std.
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+rb-ui = { path = "../ui" }

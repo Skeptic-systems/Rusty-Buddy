@@ -24,6 +24,10 @@
 #define LV_FONT_MONTSERRAT_40 1
 #define LV_FONT_DEFAULT &lv_font_montserrat_14
 
+// Fonts ship as LVGL binary fonts, loaded from flash with lv_binfont_create_from_buffer.
+#define LV_USE_FS_MEMFS 1
+#define LV_FS_MEMFS_LETTER 'M'
+
 #define LV_USE_QRCODE 1
 #define LV_USE_CHART 1
 
