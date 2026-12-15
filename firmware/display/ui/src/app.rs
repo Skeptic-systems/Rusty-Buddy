@@ -10,8 +10,6 @@ use crate::strings::{self, S};
 pub struct Hooks {
     /// Milliseconds since boot.
     pub millis: fn() -> u32,
-    /// The user tapped the refresh button.
-    pub refresh: fn(),
     /// The user picked which fuel the price list is sorted by (persist it).
     pub fuel_sort: fn(FuelSort),
     /// The user opened a station; ask the app for its map, w x h pixels.
@@ -20,7 +18,6 @@ pub struct Hooks {
     pub time_action: fn(bool, &str),
 }
 
-fn nop() {}
 fn nop_sort(_: FuelSort) {}
 fn nop_map(_: &str, _: i32, _: i32) {}
 fn nop_time(_: bool, _: &str) {}
@@ -30,7 +27,6 @@ fn zero() -> u32 {
 
 pub static HOOKS: G<Hooks> = G::new(Hooks {
     millis: zero,
-    refresh: nop,
     fuel_sort: nop_sort,
     map_request: nop_map,
     time_action: nop_time,
@@ -141,6 +137,8 @@ pub enum LinkState {
 
 pub const HEADER_H: i32 = 44;
 pub const FOOTER_H: i32 = 32;
+/// Empty strip under the home footer: the case bezel covers the panel's bottom edge.
+pub const BOTTOM_INSET: i32 = 6;
 /// A swipe up that starts this close to the bottom opens Apps.
 pub const SWIPE_ZONE: i32 = 40;
 pub const SWIPE_DIST: i32 = 45;

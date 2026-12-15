@@ -1,5 +1,5 @@
-//! Home: header (buddy + mood + clock), one card per tool, footer (link, costs,
-//! refresh, apps).
+//! Home: header (buddy + mood + clock), one card per tool, footer (link, today's costs).
+//! Apps open with a swipe up from the bottom edge; the data refreshes on its own.
 
 use alloc::format;
 use alloc::vec::Vec;
@@ -40,6 +40,7 @@ pub struct Home {
     pub link_label: Obj,
     pub updated: Obj,
     pub cost_btn: Obj,
+    pub cost_amount: Obj,
     pub cards: Vec<Card>,
     pub built_layout: u32,
 }
@@ -56,6 +57,7 @@ pub static HOME: G<Home> = G::new(Home {
     link_label: core::ptr::null_mut(),
     updated: core::ptr::null_mut(),
     cost_btn: core::ptr::null_mut(),
+    cost_amount: core::ptr::null_mut(),
     cards: Vec::new(),
     built_layout: u32::MAX,
 });
@@ -66,11 +68,6 @@ pub fn hm() -> &'static mut Home {
 
 unsafe extern "C" fn card_clicked_cb(e: *mut lv_event_t) {
     crate::detail::open(event_user(e) as usize);
-}
-
-unsafe extern "C" fn refresh_clicked_cb(_: *mut lv_event_t) {
-    (hooks().refresh)();
-    set_text(hm().updated, "...");
 }
 
 fn build_card(parent: Obj, index: usize, count: usize) -> Card {
@@ -105,7 +102,7 @@ fn build_card(parent: Obj, index: usize, count: usize) -> Card {
         arc_size = 76;
     } else {
         let visible = if count < 2 { 1 } else { 2 };
-        let h = (l.h - HEADER_H - FOOTER_H - 8 * (visible + 1)) / visible;
+        let h = (l.h - HEADER_H - FOOTER_H - BOTTOM_INSET - 8 * (visible + 1)) / visible;
         size(card, pct(100), h);
         flex_row(card);
         flex_align(
@@ -380,6 +377,7 @@ pub fn build() {
     unsafe {
         lv_obj_remove_style_all(h.home);
         lv_obj_remove_flag(h.home, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_pad_bottom(h.home, BOTTOM_INSET, 0);
     }
     bg(h.home, pal::BG, OPA_COVER);
     flex_col(h.home);
@@ -434,7 +432,7 @@ pub fn build() {
     // waiting panel (overlays the body until the first state arrives)
     h.waiting = box_(h.home);
     add_flag(h.waiting, LV_OBJ_FLAG_FLOATING);
-    size(h.waiting, pct(100), l.h - HEADER_H - FOOTER_H);
+    size(h.waiting, pct(100), l.h - HEADER_H - FOOTER_H - BOTTOM_INSET);
     pos(h.waiting, 0, 44);
     flex_col(h.waiting);
     flex_align(
@@ -466,22 +464,48 @@ pub fn build() {
     grow(h.updated, 1);
     text_align(h.updated, LV_TEXT_ALIGN_RIGHT);
     long_mode(h.updated, LV_LABEL_LONG_DOT);
-    // portrait: three footer buttons leave no room; the cards show the age of their data
+    // keep the footer text clear of the cost chip floating over its right end
+    unsafe { lv_obj_set_style_pad_right(footer, 10 + COST_CHIP_W + 6, 0) };
+    // portrait: no room next to the chip; the cards show the age of their data
     if !l.landscape {
         hide(h.updated, true);
-        grow(h.link_label, 1); // keeps the buttons on the right
     }
 
-    h.cost_btn = icon_button(footer, 38, 28, f16(), pal::PEACH, "$", costs_clicked_cb);
-    hide(h.cost_btn, true);
-    icon_button(
-        footer,
-        38,
-        28,
-        f14(),
-        pal::MUTED,
-        sym(LV_SYMBOL_REFRESH),
-        refresh_clicked_cb,
+    build_cost_chip(h);
+}
+
+const COST_CHIP_W: i32 = 108;
+const COST_CHIP_H: i32 = 30;
+/// Invisible touch margin around the chip. It reaches up past the footer into the
+/// cards' bottom edge, so a finger stopped by the case bezel still hits it.
+const COST_CHIP_TOUCH: i32 = 18;
+
+/// Today's costs at the right of the footer; a tap opens the cost page. It hangs on
+/// the screen, not the footer: LVGL only looks for touch targets inside a parent's
+/// box, so in the 32 px footer the extra touch margin would be cut off.
+fn build_cost_chip(h: &mut Home) {
+    let chip = icon_button(h.home, COST_CHIP_W, COST_CHIP_H, f14(), pal::PEACH, "", costs_clicked_cb);
+    add_flag(chip, LV_OBJ_FLAG_FLOATING);
+    unsafe {
+        lv_obj_clean(chip); // drop icon_button's empty label
+        lv_obj_align(
+            chip,
+            LV_ALIGN_BOTTOM_RIGHT,
+            -10,
+            -(FOOTER_H - COST_CHIP_H) / 2,
+        );
+    }
+    ext_click(chip, COST_CHIP_TOUCH);
+    flex_row(chip);
+    flex_align(
+        chip,
+        LV_FLEX_ALIGN_CENTER,
+        LV_FLEX_ALIGN_CENTER,
+        LV_FLEX_ALIGN_CENTER,
     );
-    apps_button(footer);
+    pad_column(chip, 5);
+    h.cost_amount = label(chip, f14(), pal::PEACH, "");
+    label(chip, f12(), pal::MUTED, &tr(S::Today).to_lowercase());
+    hide(chip, true);
+    h.cost_btn = chip;
 }

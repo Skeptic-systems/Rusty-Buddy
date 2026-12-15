@@ -712,9 +712,6 @@ unsafe extern "C" fn tick_cb() -> u32 {
 fn hook_millis() -> u32 {
     millis()
 }
-fn hook_refresh() {
-    send(&proto::refresh());
-}
 fn hook_fuel_sort(s: FuelSort) {
     pref_set(c"fsort", U8, s as u32);
 }
@@ -733,7 +730,6 @@ pub unsafe extern "C" fn rb_setup(h: &'static Host) {
     *HOST.get() = Some(h);
     *HOOKS.get() = Hooks {
         millis: hook_millis,
-        refresh: hook_refresh,
         fuel_sort: hook_fuel_sort,
         map_request: hook_map,
         time_action: hook_time,

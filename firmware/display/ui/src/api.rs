@@ -99,6 +99,7 @@ pub fn on_state() {
     }
     detail::refresh();
     if s.cost.valid {
+        set_text(h.cost_amount, &fmt_money(s.cost.today));
         hide(h.cost_btn, false);
         costs::refresh();
     } else {

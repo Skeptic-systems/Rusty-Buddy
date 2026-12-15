@@ -298,10 +298,6 @@ pub fn hello(h: &HelloInfo) -> String {
     }))
 }
 
-pub fn refresh() -> String {
-    line(json!({ "t": "refresh" }))
-}
-
 pub fn map_request(id: &str, w: i32, h: i32) -> String {
     line(json!({ "t": "map", "id": id, "w": w, "h": h }))
 }

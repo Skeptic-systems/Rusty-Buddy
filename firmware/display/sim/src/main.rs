@@ -201,7 +201,6 @@ fn main() {
 
     *HOOKS.get() = Hooks {
         millis,
-        refresh: || println!("refresh"),
         fuel_sort: |_| {},
         map_request: |_, _, _| {},
         time_action: |_, _| {},
@@ -461,7 +460,8 @@ fn main() {
     ); // back to Usage
     run(400);
 
-    tap(w - 117, h - 16); // cost button in the footer (left of refresh and apps)
+    // above the cost chip (bottom right): its invisible touch margin still catches it
+    tap(w - 64, h - 50);
     shot(&p("5-costs"));
     tap(20, 20); // back
     run(400);
