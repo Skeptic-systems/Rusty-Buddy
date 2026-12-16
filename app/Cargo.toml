@@ -1,6 +1,6 @@
 [package]
 name = "rusty-buddy"
-version = "0.0.7"
+version = "0.0.8"
 edition = "2024"
 description = "Tray companion that shows your Claude Code / Codex usage limits on a little ESP32 touch display"
 license = "MIT"
