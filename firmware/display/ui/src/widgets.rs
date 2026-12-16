@@ -35,10 +35,10 @@ pub fn icon_button(
         lv_obj_set_size(b, w, h);
         lv_obj_set_style_radius(b, BTN_RADIUS, 0);
         lv_obj_set_style_bg_opa(b, OPA_COVER, 0);
-        lv_obj_set_style_bg_color(b, c(pal::CARD), 0);
-        lv_obj_set_style_bg_color(b, c(pal::CARD_EDGE), LV_STATE_PRESSED as u32);
+        lv_obj_set_style_bg_color(b, c(pal::CARD()), 0);
+        lv_obj_set_style_bg_color(b, c(pal::CARD_EDGE()), LV_STATE_PRESSED as u32);
         lv_obj_set_style_border_width(b, 1, 0);
-        lv_obj_set_style_border_color(b, c(pal::CARD_EDGE), 0);
+        lv_obj_set_style_border_color(b, c(pal::CARD_EDGE()), 0);
         lv_obj_set_ext_click_area(b, 8);
         on(b, cb, LV_EVENT_CLICKED, core::ptr::null_mut());
         center(label(b, font, color, text));
@@ -55,7 +55,7 @@ pub fn make_bar(parent: Obj, height: i32) -> Obj {
         let main = LV_PART_MAIN as u32;
         let ind = LV_PART_INDICATOR as u32;
         lv_obj_set_style_bg_opa(b, OPA_COVER, main);
-        lv_obj_set_style_bg_color(b, c(pal::TRACK), main);
+        lv_obj_set_style_bg_color(b, c(pal::TRACK()), main);
         lv_obj_set_style_radius(b, height / 2, main);
         lv_obj_set_style_bg_opa(b, OPA_COVER, ind);
         lv_obj_set_style_radius(b, height / 2, ind);
@@ -70,11 +70,11 @@ pub const LEVEL_WARN: i32 = 60;
 pub const LEVEL_HIGH: i32 = 85;
 pub fn level_color(used: i32) -> u32 {
     if used >= LEVEL_HIGH {
-        pal::RED
+        pal::RED()
     } else if used >= LEVEL_WARN {
-        pal::AMBER
+        pal::AMBER()
     } else {
-        pal::GREEN
+        pal::GREEN()
     }
 }
 
@@ -136,7 +136,7 @@ unsafe extern "C" fn gauge_draw_cb(e: *mut lv_event_t) {
                 polar(ctr, r + 1, ang),
                 polar(ctr, r - w - 1, ang),
                 2,
-                pal::CARD,
+                pal::CARD(),
                 OPA_COVER,
             );
         }
@@ -173,7 +173,7 @@ unsafe extern "C" fn gauge_draw_cb(e: *mut lv_event_t) {
     let knob = polar(ctr, mid, end);
     draw_disc(layer, knob, w / 2 + 4, col, OPA_30);
     draw_disc(layer, knob, w / 2 + 1, col, OPA_COVER);
-    draw_disc(layer, knob, 2, pal::TEXT, OPA_COVER);
+    draw_disc(layer, knob, 2, pal::TEXT(), OPA_COVER);
 }
 
 unsafe extern "C" fn gauge_anim_cb(obj: *mut c_void, v: i32) {
@@ -207,6 +207,82 @@ pub fn gauge_set(g: Obj, used: i32) {
         lv_anim_set_path_cb(a, Some(lv_anim_path_ease_out));
         lv_anim_start(a);
     }
+}
+
+// ---------------------------------------------------------------- battery --
+
+/// A limit drawn as a battery lying on its side: ten cells, lit for what the gauge
+/// shows (what is left, or what is used), coloured by how full the limit is.
+unsafe extern "C" fn battery_draw_cb(e: *mut lv_event_t) {
+    let obj = event_target(e);
+    let layer = event_layer(e);
+    let a = coords(obj);
+    let used = user_data(obj) as i32;
+    let shown = shown_value(used);
+    let h = ah(&a);
+    let nub_w = (h / 6).max(3);
+    let body = area(a.x1, a.y1, a.x2 - nub_w - 1, a.y2);
+    let edge = if used >= LEVEL_HIGH {
+        pal::RED()
+    } else {
+        pal::MUTED()
+    };
+    draw_box(
+        layer,
+        &area(body.x2 + 1, a.y1 + h * 3 / 10, a.x2, a.y2 - h * 3 / 10),
+        2,
+        edge,
+        OPA_COVER,
+        0,
+        0,
+    );
+    draw_box(layer, &body, 5, pal::CARD(), OPA_COVER, 2, edge);
+    let inner = area(body.x1 + 4, body.y1 + 4, body.x2 - 4, body.y2 - 4);
+    const CELLS: i32 = 10;
+    let gap = 2;
+    let cw = (aw(&inner) - gap * (CELLS - 1)) as f32 / CELLS as f32;
+    let lit = if shown <= 0 {
+        0
+    } else {
+        ((shown + 9) / 10).min(CELLS)
+    };
+    let col = if used >= 0 {
+        level_color(used)
+    } else {
+        pal::TRACK()
+    };
+    for i in 0..CELLS {
+        let x1 = inner.x1 + (i as f32 * (cw + gap as f32)) as i32;
+        let x2 = inner.x1 + ((i + 1) as f32 * (cw + gap as f32) - gap as f32) as i32 - 1;
+        let cell = area(x1, inner.y1, x2.max(x1), inner.y2);
+        if i < lit {
+            draw_box(layer, &cell, 2, col, OPA_COVER, 0, 0);
+            // a light cap on top of each lit cell
+            draw_line(
+                layer,
+                pt(cell.x1 + 1, cell.y1 + 1),
+                pt(cell.x2 - 1, cell.y1 + 1),
+                1,
+                lighten(col, OPA_50),
+                OPA_COVER,
+            );
+        } else {
+            draw_box(layer, &cell, 2, pal::TRACK(), OPA_COVER, 0, 0);
+        }
+    }
+}
+
+pub fn make_battery(parent: Obj, w: i32, h: i32) -> Obj {
+    let b = box_(parent);
+    size(b, w, h);
+    set_user_data(b, -1);
+    on(b, battery_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
+    b
+}
+
+pub fn battery_set(b: Obj, used: i32) {
+    set_user_data(b, used as isize);
+    invalidate(b);
 }
 
 // ------------------------------------------------------------- tool marks --
@@ -270,14 +346,14 @@ unsafe extern "C" fn mark_draw_cb(e: *mut lv_event_t) {
         let p1 = pt(a.x1 + s * 22 / 100, ctr.y - h);
         let p2 = pt(a.x1 + s * 44 / 100, ctr.y);
         let p3 = pt(a.x1 + s * 22 / 100, ctr.y + h);
-        draw_line(layer, p1, p2, lw, pal::BG, OPA_COVER);
-        draw_line(layer, p2, p3, lw, pal::BG, OPA_COVER);
+        draw_line(layer, p1, p2, lw, pal::BG(), OPA_COVER);
+        draw_line(layer, p2, p3, lw, pal::BG(), OPA_COVER);
         draw_line(
             layer,
             pt(a.x1 + s * 54 / 100, ctr.y + h),
             pt(a.x1 + s * 78 / 100, ctr.y + h),
             lw,
-            pal::BG,
+            pal::BG(),
             OPA_COVER,
         );
     } else {
@@ -285,8 +361,8 @@ unsafe extern "C" fn mark_draw_cb(e: *mut lv_event_t) {
     }
     if failed {
         let corner = pt(a.x2 - s / 6, a.y2 - s / 6);
-        draw_disc(layer, corner, s / 5 + 1, pal::BG, OPA_COVER);
-        draw_disc(layer, corner, s / 5, pal::RED, OPA_COVER);
+        draw_disc(layer, corner, s / 5 + 1, pal::BG(), OPA_COVER);
+        draw_disc(layer, corner, s / 5, pal::RED(), OPA_COVER);
     }
 }
 
@@ -355,17 +431,17 @@ pub unsafe extern "C" fn tracker_icon_draw_cb(e: *mut lv_event_t) {
     }
     // needle at about 70 %, drawn twice a hair apart like a quick pen stroke
     let tip = polar(ctr, r - w / 2, gauge_angle(70));
-    draw_line(layer, ctr, tip, 3, pal::TEXT, OPA_COVER);
+    draw_line(layer, ctr, tip, 3, pal::TEXT(), OPA_COVER);
     draw_line(
         layer,
         pt(ctr.x + 1, ctr.y),
         pt(tip.x + 1, tip.y + 1),
         1,
-        pal::TEXT,
+        pal::TEXT(),
         OPA_60,
     );
-    draw_disc(layer, ctr, w / 2 + 2, pal::PEACH, OPA_COVER);
-    draw_disc(layer, ctr, 2, pal::COCOA, OPA_COVER);
+    draw_disc(layer, ctr, w / 2 + 2, pal::PEACH(), OPA_COVER);
+    draw_disc(layer, ctr, 2, pal::COCOA(), OPA_COVER);
 }
 
 // ------------------------------------------------------------------ text --
@@ -448,8 +524,33 @@ pub fn plain_screen() -> Obj {
         lv_obj_remove_style_all(scr);
         lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     }
-    bg(scr, pal::BG, OPA_COVER);
+    bg(scr, pal::BG(), OPA_COVER);
+    paper(scr);
     scr
+}
+
+/// Notebook lines and a margin behind the screen's content, for themes with ruled paper.
+unsafe extern "C" fn ruled_draw_cb(e: *mut lv_event_t) {
+    let (line, margin) = pal::t().ruled;
+    let layer = event_layer(e);
+    let a = coords(event_target(e));
+    let mut y = a.y1 + HEADER_H;
+    while y < a.y2 {
+        draw_line(layer, pt(a.x1, y), pt(a.x2, y), 1, line, OPA_COVER);
+        y += 22;
+    }
+    if margin != 0 {
+        let x = a.x1 + 22;
+        draw_line(layer, pt(x, a.y1), pt(x, a.y2), 1, margin, OPA_COVER);
+        draw_line(layer, pt(x + 3, a.y1), pt(x + 3, a.y2), 1, margin, OPA_60);
+    }
+}
+
+/// Gives `scr` the theme's ruled paper (nothing for plain themes).
+pub fn paper(scr: Obj) {
+    if pal::t().ruled.0 != 0 {
+        on(scr, ruled_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
+    }
 }
 
 pub fn text_button(parent: Obj, text: &str, primary: bool, cb: EventCb) -> Obj {
@@ -460,17 +561,26 @@ pub fn text_button(parent: Obj, text: &str, primary: bool, cb: EventCb) -> Obj {
         pad_hor(b, 20);
         lv_obj_set_style_radius(b, BTN_RADIUS, 0);
         lv_obj_set_style_bg_opa(b, OPA_COVER, 0);
-        lv_obj_set_style_bg_color(b, c(if primary { 0x8A5A40 } else { pal::CARD }), 0);
+        lv_obj_set_style_bg_color(b, c(if primary { pal::BTN() } else { pal::CARD() }), 0);
         lv_obj_set_style_bg_color(
             b,
-            c(if primary { 0xA06A4C } else { pal::CARD_EDGE }),
+            c(if primary {
+                pal::BTN_PRESS()
+            } else {
+                pal::CARD_EDGE()
+            }),
             LV_STATE_PRESSED as u32,
         );
         lv_obj_set_style_border_width(b, if primary { 0 } else { 1 }, 0);
-        lv_obj_set_style_border_color(b, c(pal::CARD_EDGE), 0);
+        lv_obj_set_style_border_color(b, c(pal::CARD_EDGE()), 0);
         lv_obj_set_ext_click_area(b, 6);
         on(b, cb, LV_EVENT_CLICKED, NULL);
-        let l = label(b, f14(), if primary { pal::TEXT } else { pal::MUTED }, text);
+        let l = label(
+            b,
+            f14(),
+            if primary { pal::ON_BTN() } else { pal::MUTED() },
+            text,
+        );
         center(l);
         b
     }
@@ -567,8 +677,8 @@ pub fn chart_text(
         unsafe {
             let mut r = lv_draw_rect_dsc_t::default();
             lv_draw_rect_dsc_init(&mut r);
-            r.bg_color = c(pal::BG);
-            r.border_color = c(pal::CARD_EDGE);
+            r.bg_color = c(pal::BG());
+            r.border_color = c(pal::CARD_EDGE());
             r.border_width = 1;
             r.radius = 4;
             let p = area(a.x1 - padx, a.y1 - 1, a.x2 + padx, a.y2 + 1);
@@ -599,6 +709,14 @@ pub fn page_header(scr: Obj, h: i32, back: EventCb) -> Obj {
         LV_FLEX_ALIGN_CENTER,
     );
     pad_column(header, 8);
-    icon_button(header, 40, 32, f16(), pal::TEXT, sym(LV_SYMBOL_LEFT), back);
+    icon_button(
+        header,
+        40,
+        32,
+        f16(),
+        pal::TEXT(),
+        sym(LV_SYMBOL_LEFT),
+        back,
+    );
     header
 }

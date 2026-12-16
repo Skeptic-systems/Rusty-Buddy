@@ -104,8 +104,8 @@ pub fn build_search() {
     align(b.face, LV_ALIGN_BOTTOM_MID, 0, 0);
     buddy::set_mood(b, Mood::Neutral);
 
-    s.title = label(s.search, f20(), pal::PEACH, tr(S::SearchTitle));
-    s.body = label(s.search, f14(), pal::MUTED, tr(S::SearchBody));
+    s.title = label(s.search, f20(), pal::PEACH(), tr(S::SearchTitle));
+    s.body = label(s.search, f14(), pal::MUTED(), tr(S::SearchBody));
     width(s.body, if l.landscape { 260 } else { l.w - 28 });
     long_mode(s.body, LV_LABEL_LONG_WRAP);
     text_align(s.body, LV_TEXT_ALIGN_CENTER);
@@ -146,13 +146,19 @@ pub fn build_setup() {
     let qr_size = if l.landscape { 112 } else { 104 };
     let qr_frame = box_(s.setup);
     size(qr_frame, qr_size + 12, qr_size + 12);
-    bg(qr_frame, pal::TEXT, OPA_COVER);
+    // Dark modules on a light ground, whichever way round the theme is.
+    let (qr_dark, qr_light) = if pal::light() {
+        (pal::TEXT(), 0xFFFFFF)
+    } else {
+        (pal::BG(), pal::TEXT())
+    };
+    bg(qr_frame, qr_light, OPA_COVER);
     radius(qr_frame, 10);
     unsafe {
         let qr = lv_qrcode_create(qr_frame);
         lv_qrcode_set_size(qr, qr_size);
-        lv_qrcode_set_dark_color(qr, c(pal::BG));
-        lv_qrcode_set_light_color(qr, c(pal::TEXT));
+        lv_qrcode_set_dark_color(qr, c(qr_dark));
+        lv_qrcode_set_light_color(qr, c(qr_light));
         lv_qrcode_update(qr, APP_URL.as_ptr() as *const _, APP_URL.len() as u32);
         center(qr);
     }
@@ -167,12 +173,12 @@ pub fn build_setup() {
     };
     flex_align(col, LV_FLEX_ALIGN_START, cross, cross);
     pad_row(col, 6);
-    let title = label(col, f16(), pal::PEACH, tr(S::SetupTitle));
-    let body = label(col, f12(), pal::TEXT, tr(S::SetupBody));
+    let title = label(col, f16(), pal::PEACH(), tr(S::SetupTitle));
+    let body = label(col, f12(), pal::TEXT(), tr(S::SetupBody));
     let url = label(
         col,
         f12(),
-        pal::PEACH,
+        pal::PEACH(),
         if l.landscape {
             APP_URL_SHORT
         } else {

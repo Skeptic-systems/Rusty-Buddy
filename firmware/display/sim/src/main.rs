@@ -1,7 +1,7 @@
 //! Headless renderer for the Rusty Buddy UI: draws screens into memory and writes PPM
 //! screenshots. Used to check layouts without the hardware. Same scenario as the C++
 //! simulator had (sim.cpp, removed), so old and new shots can be compared side by side.
-//!   rb-sim <out_prefix> <landscape:0|1> <lang:en|de>
+//!   rb-sim <out_prefix> <landscape:0|1> <lang:en|de> [theme]
 
 use std::fs;
 use std::io::Write;
@@ -193,6 +193,9 @@ fn main() {
     } else {
         Lang::En
     };
+    if let Some(theme) = args.get(4) {
+        rb_ui::pal::set(rb_ui::pal::index_of(theme).expect("unknown theme"));
+    }
     let de = st().lang == Lang::De;
     let (w, h) = if landscape { (320, 240) } else { (240, 320) };
     *WH.get() = (w, h);

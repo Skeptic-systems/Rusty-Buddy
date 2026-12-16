@@ -116,9 +116,7 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         "You will be asked for your password." => "Du wirst nach deinem Passwort gefragt.",
         "AI tools" => "KI-Tools",
         "Advanced" => "Erweitert",
-        "Appearance" => "Darstellung",
         "Checking" => "Abfrage",
-        "Dark" => "Dunkel",
         "Display firmware" => "Display-Firmware",
         "Found" => "gefunden",
         "Light" => "Hell",
@@ -138,8 +136,28 @@ pub fn tr(lang: Language, en: &'static str) -> &'static str {
         }
         "Signed in" => "angemeldet",
         "Status" => "Status",
-        "System" => "System",
-        "The display follows the app's language." => "Das Display übernimmt die Sprache der App.",
+        "The display follows the app's language and theme." => "Das Display übernimmt Sprache und Theme der App.",
+        "Theme" => "Theme",
+        "Claude only" => "nur Claude",
+        "Codex only" => "nur Codex",
+        "Session" => "Sitzung",
+        "Weekly" => "Woche",
+        "remaining" => "übrig",
+        "Warm and cozy, with the little robot." => "Warm und gemütlich, mit dem kleinen Roboter.",
+        "Big numbers in Claude orange and a pixel critter." => "Große Zahlen in Claude-Orange und ein Pixel-Wesen.",
+        "Green on black, like a terminal." => "Grün auf Schwarz, wie ein Terminal.",
+        "Every limit is a battery." => "Jedes Limit ist eine Batterie.",
+        "Neon pink and violet for late nights." => "Neonpink und Violett für lange Nächte.",
+        "A lined notebook page and a panda." => "Eine linierte Heftseite und ein Panda.",
+        "Colours the display and this window. The display restarts once to switch." => {
+            "Färbt das Display und dieses Fenster. Zum Wechseln startet das Display einmal neu."
+        }
+        "Claude is turned off under AI tools, so this theme has nothing to show." => {
+            "Claude ist unter KI-Tools ausgeschaltet, dieses Theme hat also nichts zu zeigen."
+        }
+        "Codex is turned off under AI tools, so this theme has nothing to show." => {
+            "Codex ist unter KI-Tools ausgeschaltet, dieses Theme hat also nichts zu zeigen."
+        }
         "Touch debug" => "Touch-Debug",
         "Updates" => "Updates",
         "flipped" => "gedreht",

@@ -21,7 +21,8 @@ use eframe::egui::{
 
 use crate::{
     buddy::{self, Face, Mood},
-    config::{Config, Gauges, Language, Petrol, Theme},
+    config::{Config, Gauges, Language, Petrol},
+    theme::{Layout as HomeLayout, Pal, Theme},
     fuel::{self, Place},
     i18n::tr,
     ipc::{self, Request},
@@ -31,66 +32,9 @@ use crate::{
 
 // ---------------------------------------------------------------- palette --
 
-#[derive(Clone, Copy)]
-struct Pal {
-    bg: Color32,
-    card: Color32,
-    edge: Color32,
-    track: Color32,
-    widget: Color32,
-    widget_hover: Color32,
-    text: Color32,
-    muted: Color32,
-    faint: Color32,
-    accent: Color32,
-    on_accent: Color32,
-    amber: Color32,
-    red: Color32,
-    green: Color32,
-    light: bool,
-}
-
-const DARK: Pal = Pal {
-    bg: Color32::from_rgb(0x00, 0x00, 0x00),
-    card: Color32::from_rgb(0x0F, 0x0F, 0x0F),
-    edge: Color32::from_rgb(0x24, 0x24, 0x24),
-    track: Color32::from_rgb(0x1A, 0x1A, 0x1A),
-    widget: Color32::from_rgb(0x18, 0x18, 0x18),
-    widget_hover: Color32::from_rgb(0x26, 0x26, 0x26),
-    text: Color32::from_rgb(0xF2, 0xF2, 0xF2),
-    muted: Color32::from_rgb(0x9C, 0x9C, 0x9C),
-    faint: Color32::from_rgb(0x60, 0x60, 0x60),
-    accent: Color32::from_rgb(0xF2, 0xB9, 0x8E),
-    on_accent: Color32::from_rgb(0x1A, 0x10, 0x09),
-    amber: Color32::from_rgb(0xE8, 0xB0, 0x4B),
-    red: Color32::from_rgb(0xE3, 0x6D, 0x5C),
-    green: Color32::from_rgb(0x8C, 0xC4, 0x9A),
-    light: false,
-};
-
-const LIGHT: Pal = Pal {
-    bg: Color32::from_rgb(0xF5, 0xF5, 0xF3),
-    card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    edge: Color32::from_rgb(0xE0, 0xDF, 0xDB),
-    track: Color32::from_rgb(0xEC, 0xEB, 0xE7),
-    widget: Color32::from_rgb(0xF1, 0xF0, 0xED),
-    widget_hover: Color32::from_rgb(0xE5, 0xE4, 0xE0),
-    text: Color32::from_rgb(0x16, 0x16, 0x16),
-    muted: Color32::from_rgb(0x65, 0x64, 0x5F),
-    faint: Color32::from_rgb(0x9E, 0x9D, 0x97),
-    accent: Color32::from_rgb(0xD0, 0x74, 0x3C),
-    on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-    amber: Color32::from_rgb(0xB0, 0x75, 0x10),
-    red: Color32::from_rgb(0xC4, 0x42, 0x2E),
-    green: Color32::from_rgb(0x2E, 0x8B, 0x57),
-    light: true,
-};
-
-/// Which palette the current frame uses; set at the start of every frame.
-static LIGHT_MODE: AtomicBool = AtomicBool::new(false);
-
+/// The current theme's colours (the settings window follows the theme).
 fn pal() -> &'static Pal {
-    if LIGHT_MODE.load(Ordering::Relaxed) { &LIGHT } else { &DARK }
+    buddy::theme().pal()
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -152,12 +96,11 @@ pub fn run(page: Option<&str>) -> anyhow::Result<()> {
 }
 
 fn apply_theme(ctx: &egui::Context, theme: Theme) {
-    ctx.options_mut(|o| o.fallback_theme = egui::Theme::Dark);
-    ctx.set_theme(match theme {
-        Theme::System => egui::ThemePreference::System,
-        Theme::Light => egui::ThemePreference::Light,
-        Theme::Dark => egui::ThemePreference::Dark,
-    });
+    buddy::set_theme(theme);
+    let p = theme.pal();
+    ctx.set_visuals_of(egui::Theme::Dark, visuals(p));
+    ctx.set_visuals_of(egui::Theme::Light, visuals(p));
+    ctx.set_theme(if p.light { egui::ThemePreference::Light } else { egui::ThemePreference::Dark });
 }
 
 fn visuals(p: &Pal) -> egui::Visuals {
@@ -196,8 +139,6 @@ fn visuals(p: &Pal) -> egui::Visuals {
 }
 
 fn style(ctx: &egui::Context) {
-    ctx.set_visuals_of(egui::Theme::Dark, visuals(&DARK));
-    ctx.set_visuals_of(egui::Theme::Light, visuals(&LIGHT));
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
@@ -240,7 +181,7 @@ fn color_title_bar(frame: &eframe::Frame, p: &Pal) {
 fn color_title_bar(_frame: &eframe::Frame, _p: &Pal) {}
 
 fn header_fill(p: &Pal) -> Color32 {
-    if p.light { Color32::WHITE } else { Color32::BLACK }
+    p.header
 }
 
 // -------------------------------------------------------------------- app --
@@ -257,8 +198,8 @@ struct SettingsApp {
     started: Instant,
     /// Set while the tray app has been asked to start, so the hint does not flicker.
     starting_daemon: Option<Instant>,
-    /// Theme the title bar was last coloured for.
-    title_bar_light: Option<bool>,
+    /// Theme the window (and its title bar) was last coloured for.
+    shown_theme: Option<Theme>,
     places: PlaceSearch,
     live: LiveView,
     time: TimeUi,
@@ -400,7 +341,7 @@ impl SettingsApp {
             ports: Vec::new(),
             started: Instant::now(),
             starting_daemon: None,
-            title_bar_light: None,
+            shown_theme: None,
             places: PlaceSearch::new(),
             live: LiveView::new(),
             time: TimeUi::new(),
@@ -580,6 +521,105 @@ fn paint_pin(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.line_segment([right, tip], Stroke::new(w, color));
     painter.circle_filled(c, r * 0.32, pal().card);
     painter.circle_stroke(c, r * 0.32, Stroke::new(w * 0.8, color));
+}
+
+/// Notebook lines and a red margin, like the Panda theme on the display.
+fn ruled_paper(painter: &egui::Painter, rect: Rect, line: Color32, margin: Color32) {
+    let mut y = rect.top() + 26.0;
+    while y < rect.bottom() {
+        painter.hline(rect.x_range(), y, Stroke::new(1.0, line));
+        y += 26.0;
+    }
+    let x = rect.left() + 26.0;
+    painter.vline(x, rect.y_range(), Stroke::new(1.0, margin));
+    painter.vline(x + 3.0, rect.y_range(), Stroke::new(1.0, margin.gamma_multiply(0.6)));
+}
+
+/// A miniature of the display's home screen in `theme`: the layout, the colours
+/// and the mascot, so the picker shows what the display will look like.
+fn paint_theme_preview(painter: &egui::Painter, rect: Rect, theme: Theme, t: f64, lang: Language) {
+    let p = theme.pal();
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+    painter.rect_filled(rect, CornerRadius::same(6), p.bg);
+    let (w, h) = (rect.width(), rect.height());
+    let at = |x: f32, y: f32| rect.min + vec2(x * w, y * h);
+    let font = |k: f32| FontId::proportional((h * k).max(6.0));
+    if let Some((line, margin)) = p.ruled {
+        let mut y = rect.top() + h * 0.2;
+        while y < rect.bottom() {
+            painter.hline(rect.x_range(), y, Stroke::new(0.8, line));
+            y += h * 0.1;
+        }
+        painter.vline(rect.left() + w * 0.07, rect.y_range(), Stroke::new(0.8, margin));
+    }
+    let face = buddy::Face::idle(buddy::Mood::Happy, t);
+    let level = |used: f32| if used >= 0.85 { p.red } else if used >= 0.6 { p.amber } else { p.green };
+    match theme.layout() {
+        HomeLayout::Focus => {
+            let name = if theme.only() == Some("codex") { "Codex" } else { "Claude" };
+            let title = if lang == Language::De { format!("{name} Nutzung") } else { format!("{name} Usage") };
+            painter.text(at(0.06, 0.1), Align2::LEFT_CENTER, title, font(0.11), p.accent);
+            let badge = Rect::from_min_max(at(0.74, 0.03), at(0.95, 0.17));
+            painter.rect_stroke(badge, CornerRadius::same(3), Stroke::new(1.2, p.accent), StrokeKind::Inside);
+            painter.text(badge.center(), Align2::CENTER_CENTER, "21:30", font(0.08), p.accent);
+            for (k, (cap, v)) in [(tr(lang, "Session"), "87%"), (tr(lang, "Weekly"), "54%")].iter().enumerate() {
+                let x = 0.12 + k as f32 * 0.45;
+                painter.text(at(x, 0.27), Align2::LEFT_CENTER, *cap, font(0.08), p.accent);
+                painter.text(at(x, 0.42), Align2::LEFT_CENTER, *v, font(0.2), p.accent);
+                painter.text(at(x, 0.56), Align2::LEFT_CENTER, tr(lang, "remaining"), font(0.065), p.muted);
+            }
+            let m = h * 0.28;
+            buddy::paint_as(&painter, Rect::from_center_size(at(0.5, 0.74), vec2(m, m)), face, theme);
+            painter.text(at(0.06, 0.93), Align2::LEFT_CENTER, "2h 45m", font(0.07), p.accent);
+            let chip = Rect::from_min_max(at(0.62, 0.86), at(0.95, 0.99));
+            painter.rect(chip, CornerRadius::same(3), p.card, Stroke::new(0.8, p.edge), StrokeKind::Inside);
+            painter.text(chip.center(), Align2::CENTER_CENTER, "$4.23", font(0.07), p.accent);
+        }
+        layout => {
+            let m = h * 0.17;
+            buddy::paint_as(&painter, Rect::from_center_size(at(0.1, 0.11), vec2(m, m)), face, theme);
+            painter.text(at(0.2, 0.11), Align2::LEFT_CENTER, "Rusty Buddy", font(0.09), p.text);
+            painter.text(at(0.95, 0.11), Align2::RIGHT_CENTER, "21:30", font(0.1), p.text);
+            for (k, (a, b)) in [(0.38f32, 0.16f32), (0.72, 0.9)].iter().enumerate() {
+                let x0 = 0.04 + k as f32 * 0.48;
+                let card = Rect::from_min_max(at(x0, 0.24), at(x0 + 0.44, 0.84));
+                painter.rect(card, CornerRadius::same(5), p.card, Stroke::new(0.8, p.edge), StrokeKind::Inside);
+                let left = |u: f32| 1.0 - u;
+                if layout == HomeLayout::Batteries {
+                    for (j, u) in [*a, *b].iter().enumerate() {
+                        let y = 0.36 + j as f32 * 0.24;
+                        let bat = Rect::from_min_max(at(x0 + 0.03, y), at(x0 + 0.38, y + 0.13));
+                        painter.rect_stroke(bat, CornerRadius::same(2), Stroke::new(1.0, p.muted), StrokeKind::Inside);
+                        painter.rect_filled(Rect::from_min_max(pos2(bat.right(), bat.top() + bat.height() * 0.3), pos2(bat.right() + 2.5, bat.bottom() - bat.height() * 0.3)), 0.0, p.muted);
+                        let inner = bat.shrink(2.0);
+                        let lit = (left(*u) * 10.0).ceil() as i32;
+                        let cw = inner.width() / 10.0;
+                        for i in 0..10 {
+                            let c = Rect::from_min_size(pos2(inner.left() + i as f32 * cw, inner.top()), vec2(cw - 1.0, inner.height()));
+                            painter.rect_filled(c, 0.0, if i < lit { level(*u) } else { p.track });
+                        }
+                    }
+                } else {
+                    let c = at(x0 + 0.22, 0.52);
+                    let r = h * 0.17;
+                    let pts = |from: f32, to: f32| {
+                        (0..=24).map(|i| polar(c, r, from + (to - from) * i as f32 / 24.0)).collect::<Vec<_>>()
+                    };
+                    painter.add(egui::Shape::line(pts(135.0, 405.0), Stroke::new(h * 0.04, p.track)));
+                    painter.add(egui::Shape::line(pts(135.0, 135.0 + 270.0 * left(*a)), Stroke::new(h * 0.04, level(*a))));
+                    painter.text(c, Align2::CENTER_CENTER, format!("{:.0}%", left(*a) * 100.0), font(0.08), p.text);
+                    let bar = Rect::from_min_max(at(x0 + 0.04, 0.74), at(x0 + 0.4, 0.77));
+                    painter.rect_filled(bar, CornerRadius::same(2), p.track);
+                    painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * left(*b), bar.height())), CornerRadius::same(2), level(*b));
+                }
+            }
+            painter.circle_filled(at(0.06, 0.93), h * 0.02, p.green);
+            let chip = Rect::from_min_max(at(0.62, 0.87), at(0.95, 0.99));
+            painter.rect(chip, CornerRadius::same(3), p.card, Stroke::new(0.8, p.edge), StrokeKind::Inside);
+            painter.text(chip.center(), Align2::CENTER_CENTER, "$4.23", font(0.07), p.accent);
+        }
+    }
+    painter.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, p.edge), StrokeKind::Inside);
 }
 
 // ---------------------------------------------------------------- widgets --
@@ -837,10 +877,9 @@ impl eframe::App for SettingsApp {
         // The buddy animations need a steady frame rate; the window only exists while open.
         ctx.request_repaint_after(Duration::from_millis(40));
 
-        let light = ctx.theme() == egui::Theme::Light;
-        LIGHT_MODE.store(light, Ordering::Relaxed);
-        if self.title_bar_light != Some(light) {
-            self.title_bar_light = Some(light);
+        if self.shown_theme != Some(self.cfg.theme) {
+            self.shown_theme = Some(self.cfg.theme);
+            apply_theme(&ctx, self.cfg.theme);
             color_title_bar(frame, pal());
         }
         let p = pal();
@@ -875,6 +914,9 @@ impl eframe::App for SettingsApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin { left: 16, right: 16, top: 6, bottom: 12 }))
             .show(ui, |ui| {
+                if let Some((line, margin)) = p.ruled {
+                    ruled_paper(ui.painter(), ui.max_rect().expand2(vec2(16.0, 12.0)), line, margin);
+                }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     self.banners(ui);
                     match self.tab {
@@ -970,6 +1012,9 @@ impl SettingsApp {
             }
         }
 
+        section(ui, self.t("Theme"));
+        self.theme_picker(ui);
+
         let lang = self.lang();
         let tt = |s| tr(lang, s);
         let d = &mut self.cfg.display;
@@ -1037,6 +1082,75 @@ impl SettingsApp {
                     });
                 });
             });
+        });
+    }
+
+    /// A card per theme with a live miniature of the display; a click picks it.
+    fn theme_picker(&mut self, ui: &mut egui::Ui) {
+        let p = pal();
+        let lang = self.lang();
+        let t = self.time();
+        card(ui, |ui| {
+            let cols = 3;
+            let gap = 10.0;
+            let w = ((ui.available_width() - gap * (cols - 1) as f32) / cols as f32).floor();
+            for row in Theme::ALL.chunks(cols) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for &theme in row {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, w * 0.75 + 58.0), Sense::click());
+                        let selected = self.cfg.theme == theme;
+                        let painter = ui.painter();
+                        let on = ui.ctx().animate_bool_with_time(resp.id, selected, 0.15);
+                        let fill = if resp.hovered() && !selected { p.widget_hover } else { p.widget };
+                        painter.rect(rect, CornerRadius::same(8), fill, Stroke::new(1.0, p.edge), StrokeKind::Inside);
+                        if on > 0.0 {
+                            painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(2.0, p.accent.gamma_multiply(on)), StrokeKind::Inside);
+                        }
+                        let screen = Rect::from_min_size(rect.min + vec2(6.0, 6.0), vec2(w - 12.0, w * 0.75 - 12.0));
+                        paint_theme_preview(painter, screen, theme, t + theme as u8 as f64 * 0.7, lang);
+                        let name_pos = pos2(rect.left() + 8.0, screen.bottom() + 8.0);
+                        let name_color = if selected { p.text } else { p.muted };
+                        painter.text(name_pos, Align2::LEFT_TOP, theme.name(), FontId::proportional(13.5), name_color);
+                        // what makes the theme special, as a small tag on the right
+                        let tag = match theme.only() {
+                            Some("claude") => Some(tr(lang, "Claude only")),
+                            Some(_) => Some(tr(lang, "Codex only")),
+                            None if theme.light() => Some(tr(lang, "Light")),
+                            None => None,
+                        };
+                        if let Some(tag) = tag {
+                            let g = painter.layout_no_wrap(tag.to_string(), FontId::proportional(10.5), p.faint);
+                            let tr_ = Rect::from_min_size(pos2(rect.right() - 8.0 - g.size().x - 8.0, screen.bottom() + 8.0), g.size() + vec2(8.0, 2.0));
+                            painter.rect_stroke(tr_, CornerRadius::same(4), Stroke::new(1.0, p.edge), StrokeKind::Inside);
+                            painter.galley(tr_.min + vec2(4.0, 1.0), g, p.faint);
+                        }
+                        let blurb = painter.layout(
+                            tr(lang, theme.blurb()).to_string(),
+                            FontId::proportional(11.0),
+                            p.faint,
+                            w - 16.0,
+                        );
+                        painter.galley(pos2(rect.left() + 8.0, screen.bottom() + 25.0), blurb, p.faint);
+                        if resp.clicked() {
+                            self.cfg.theme = theme;
+                        }
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    }
+                });
+            }
+            hint(ui, tr(lang, "Colours the display and this window. The display restarts once to switch."));
+            let off = match self.cfg.theme.only() {
+                Some("claude") if !self.cfg.providers.claude => Some(tr(lang, "Claude is turned off under AI tools, so this theme has nothing to show.")),
+                Some("codex") if !self.cfg.providers.codex => Some(tr(lang, "Codex is turned off under AI tools, so this theme has nothing to show.")),
+                _ => None,
+            };
+            if let Some(off) = off {
+                ui.horizontal(|ui| {
+                    dot(ui, p.amber);
+                    ui.add(egui::Label::new(RichText::new(off).color(p.amber).size(12.5)).wrap());
+                });
+            }
         });
     }
 
@@ -1646,13 +1760,12 @@ impl SettingsApp {
         section(ui, t("Look"));
         card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(t("Appearance"));
+                ui.label(t("Theme"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let before = self.cfg.theme;
-                    chips(ui, &mut self.cfg.theme, &[(Theme::Dark, t("Dark")), (Theme::Light, t("Light")), (Theme::System, t("System"))]);
-                    if self.cfg.theme != before {
-                        apply_theme(ui.ctx(), self.cfg.theme);
+                    if ui.button(t("Change")).clicked() {
+                        self.tab = Tab::Display;
                     }
+                    ui.label(RichText::new(self.cfg.theme.name()).color(p.accent).strong());
                 });
             });
             ui.horizontal(|ui| {
@@ -1661,7 +1774,7 @@ impl SettingsApp {
                     chips(ui, &mut self.cfg.language, &[(Language::De, "Deutsch"), (Language::En, "English")]);
                 });
             });
-            hint(ui, t("The display follows the app's language."));
+            hint(ui, t("The display follows the app's language and theme."));
         });
 
         section(ui, t("Autostart"));

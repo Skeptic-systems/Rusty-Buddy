@@ -356,6 +356,7 @@ fn send_hello() {
         lang: st().lang,
         left: st().show_left,
         dbg: f.touch_debug,
+        theme: rb_ui::pal::t().id,
     }));
 }
 
@@ -393,6 +394,12 @@ fn apply_cfg(c: proto::Cfg) {
         && l != st().lang
     {
         pref_set(c"lang", U8, l as u32);
+        restart = true;
+    }
+    if let Some(th) = c.theme
+        && th != rb_ui::pal::index()
+    {
+        pref_set(c"theme", U8, th as u32);
         restart = true;
     }
     if restart {
@@ -746,6 +753,7 @@ pub unsafe extern "C" fn rb_setup(h: &'static Host) {
         Lang::En
     };
     s.show_left = pref_get(c"left", BOOL, 1) != 0;
+    rb_ui::pal::set(pref_get(c"theme", U8, 0) as usize);
     s.fuel.sort = if pref_get(c"fsort", U8, 0) & 1 == 1 {
         FuelSort::Diesel
     } else {

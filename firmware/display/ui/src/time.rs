@@ -501,8 +501,8 @@ unsafe extern "C" fn cust_icon_draw_cb(e: *mut lv_event_t) {
         event_layer(e),
         &area(a.x1 + k, a.y1 + k, a.x2 - k, a.y2 - k),
         idx,
-        pal::PEACH,
-        0x2E2219,
+        pal::PEACH(),
+        pal::t().icon_shadow,
     );
 }
 
@@ -511,12 +511,12 @@ pub fn cust_icon(parent: Obj, size_px: i32, idx: i32) -> Obj {
     let icon = box_(parent);
     size(icon, size_px, size_px);
     radius(icon, size_px / 4);
-    bg(icon, 0x4A3426, OPA_COVER);
+    bg(icon, pal::t().icon_top, OPA_COVER);
     unsafe {
-        lv_obj_set_style_bg_grad_color(icon, c(0x2A1F18), 0);
+        lv_obj_set_style_bg_grad_color(icon, c(pal::t().icon_bot), 0);
         lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
     }
-    border(icon, 1, 0x5A4232);
+    border(icon, 1, pal::t().icon_edge);
     set_user_data(icon, idx as isize);
     on(icon, cust_icon_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
     icon
@@ -531,7 +531,7 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
     let big_r = aw(&a) / 2;
     let Some(sel) = selected() else { return };
     let run = running(Some(sel));
-    let col = if run { pal::GREEN } else { pal::PEACH };
+    let col = if run { pal::GREEN() } else { pal::PEACH() };
     let bright = lighten(col, OPA_40);
     let r = big_r - 7; // outer edge of the band
     let bw = (big_r / 6).max(9);
@@ -569,7 +569,7 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
                 polar(ctr, r - bw - 3, i * 30),
                 polar(ctr, r - bw - if major { 9 } else { 6 }, i * 30),
                 if major { 2 } else { 1 },
-                pal::MUTED,
+                pal::MUTED(),
                 OPA_COVER,
             );
         }
@@ -579,7 +579,7 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
         let knob = polar(ctr, r - bw / 2, (270 + sweep) % 360);
         draw_disc(layer, knob, bw / 2 + 4, col, OPA_30);
         draw_disc(layer, knob, bw / 2 + 1, col, OPA_COVER);
-        draw_disc(layer, knob, 2, pal::TEXT, OPA_COVER);
+        draw_disc(layer, knob, 2, pal::TEXT(), OPA_COVER);
 
         let t = fmt_hms(el);
         let big = if big_r >= 66 { f28() } else { f20() };
@@ -588,7 +588,7 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(a.x1, ctr.y - hb / 2 - 8, a.x2, ctr.y + hb / 2 - 8),
             big,
-            pal::TEXT,
+            pal::TEXT(),
             OPA_COVER,
             &t,
             LV_TEXT_ALIGN_CENTER as _,
@@ -601,16 +601,16 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(x, y + 4, x + 9, y + 13),
             2,
-            pal::RED,
+            pal::RED(),
             OPA_40,
             2,
-            pal::RED,
+            pal::RED(),
         );
         draw_text(
             layer,
             &area(x + 16, y, x + 16 + tw + 2, y + 18),
             f14(),
-            pal::MUTED,
+            pal::MUTED(),
             OPA_COVER,
             tr(S::Stop),
             LV_TEXT_ALIGN_LEFT as _,
@@ -632,7 +632,7 @@ unsafe extern "C" fn btn_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(a.x1, ctr.y + h + 2, a.x2, ctr.y + h + 22),
             f16(),
-            pal::TEXT,
+            pal::TEXT(),
             OPA_COVER,
             tr(S::Start),
             LV_TEXT_ALIGN_CENTER as _,
@@ -727,8 +727,8 @@ unsafe extern "C" fn stopwatch_logo_draw_cb(e: *mut lv_event_t) {
     draw_stopwatch(
         event_layer(e),
         &a,
-        pal::PEACH,
-        pal::BG,
+        pal::PEACH(),
+        pal::BG(),
         event_user(e) as usize as i32,
     );
 }
@@ -767,11 +767,11 @@ pub fn build() {
     grow(titles, 1);
     height(titles, SIZE_CONTENT);
     flex_col(titles);
-    label(titles, f14(), pal::TEXT, tr(S::AppTime));
-    t.sub = label(titles, f12(), pal::MUTED, "");
+    label(titles, f14(), pal::TEXT(), tr(S::AppTime));
+    t.sub = label(titles, f12(), pal::MUTED(), "");
     width(t.sub, pct(100));
     long_mode(t.sub, LV_LABEL_LONG_DOT);
-    t.clock = label(header, f20(), pal::TEXT, "--:--");
+    t.clock = label(header, f20(), pal::TEXT(), "--:--");
 
     // body: the customer card and the big button, side by side or stacked
     let body = box_(t.scr);
@@ -799,12 +799,12 @@ pub fn build() {
     let card = obj_create(body);
     unsafe {
         lv_obj_remove_style_all(card);
-        lv_obj_set_style_bg_color(card, c(0x30271F), LV_STATE_PRESSED as u32);
+        lv_obj_set_style_bg_color(card, c(pal::CARD_PRESS()), LV_STATE_PRESSED as u32);
     }
     remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    bg(card, pal::CARD, OPA_COVER);
-    border(card, 1, pal::CARD_EDGE);
+    bg(card, pal::CARD(), OPA_COVER);
+    border(card, 1, pal::CARD_EDGE());
     radius(card, 14);
     pad(card, 8);
     pad_gap(card, if l.landscape { 2 } else { 10 });
@@ -846,15 +846,15 @@ pub fn build() {
         flex_col(text);
         pad_row(text, 1);
     }
-    t.name = label(text, f16(), pal::TEXT, "");
+    t.name = label(text, f16(), pal::TEXT(), "");
     width(t.name, pct(100));
     long_mode(t.name, LV_LABEL_LONG_DOT);
     if l.landscape {
         unsafe { lv_obj_set_style_margin_top(t.name, 4, 0) };
     }
-    t.today = label(text, f12(), pal::MUTED, "");
-    t.open = label(text, f12(), pal::TEXT, "");
-    t.bill = label(text, f12(), pal::FAINT, "");
+    t.today = label(text, f12(), pal::MUTED(), "");
+    t.open = label(text, f12(), pal::TEXT(), "");
+    t.bill = label(text, f12(), pal::FAINT(), "");
     for o in [t.today, t.open, t.bill] {
         width(o, pct(100));
         long_mode(o, LV_LABEL_LONG_DOT);
@@ -862,7 +862,7 @@ pub fn build() {
     label(
         if l.landscape { top } else { card },
         f14(),
-        pal::FAINT,
+        pal::FAINT(),
         sym(LV_SYMBOL_RIGHT),
     );
 
@@ -876,19 +876,19 @@ pub fn build() {
     t.btn = obj_create(holder);
     unsafe {
         lv_obj_remove_style_all(t.btn);
-        lv_obj_set_style_bg_color(t.btn, c(0x3A2C22), LV_STATE_PRESSED as u32);
+        lv_obj_set_style_bg_color(t.btn, c(pal::CARD_PRESS()), LV_STATE_PRESSED as u32);
     }
     remove_flag(t.btn, LV_OBJ_FLAG_SCROLLABLE);
     add_flag(t.btn, LV_OBJ_FLAG_CLICKABLE);
     size(t.btn, btn, btn);
     center(t.btn);
     radius(t.btn, RADIUS_CIRCLE);
-    bg(t.btn, pal::CARD, OPA_COVER);
-    border(t.btn, 1, pal::CARD_EDGE);
+    bg(t.btn, pal::CARD(), OPA_COVER);
+    border(t.btn, 1, pal::CARD_EDGE());
     on(t.btn, btn_draw_cb, LV_EVENT_DRAW_MAIN_END, NULL);
     on(t.btn, btn_clicked_cb, LV_EVENT_CLICKED, NULL);
 
-    t.toast = label(t.scr, f20(), pal::GREEN, "");
+    t.toast = label(t.scr, f20(), pal::GREEN(), "");
     add_flag(t.toast, LV_OBJ_FLAG_FLOATING);
     hide(t.toast, true);
 
@@ -897,7 +897,7 @@ pub fn build() {
     add_flag(t.empty, LV_OBJ_FLAG_FLOATING);
     size(t.empty, pct(100), l.h - HEADER_H - FOOTER_H);
     pos(t.empty, 0, HEADER_H);
-    bg(t.empty, pal::BG, OPA_COVER);
+    bg(t.empty, pal::BG(), OPA_COVER);
     pad_hor(t.empty, 16);
     flex_col(t.empty);
     flex_align(
@@ -915,8 +915,8 @@ pub fn build() {
         LV_EVENT_DRAW_MAIN,
         100usize as *mut _,
     );
-    label(t.empty, f20(), pal::PEACH, tr(S::TimeEmptyTitle));
-    let eb = label(t.empty, f14(), pal::MUTED, tr(S::TimeEmptyBody));
+    label(t.empty, f20(), pal::PEACH(), tr(S::TimeEmptyTitle));
+    let eb = label(t.empty, f14(), pal::MUTED(), tr(S::TimeEmptyBody));
     width(eb, pct(100));
     long_mode(eb, LV_LABEL_LONG_WRAP);
     text_align(eb, LV_TEXT_ALIGN_CENTER);
@@ -933,8 +933,8 @@ pub fn build() {
         LV_FLEX_ALIGN_CENTER,
     );
     pad_column(footer, 6);
-    t.link_dot = dot(footer, 7, pal::FAINT);
-    t.status = label(footer, f12(), pal::MUTED, "");
+    t.link_dot = dot(footer, 7, pal::FAINT());
+    t.status = label(footer, f12(), pal::MUTED(), "");
     grow(t.status, 1);
     long_mode(t.status, LV_LABEL_LONG_DOT);
     crate::home::apps_button(footer);
@@ -970,9 +970,9 @@ pub fn tick_screen() {
         text_color(
             tt.open,
             if running(Some(sel)) {
-                pal::GREEN
+                pal::GREEN()
             } else {
-                pal::TEXT
+                pal::TEXT()
             },
         );
         let c = &t.c[sel];
@@ -998,7 +998,7 @@ pub fn tick_screen() {
     // footer: a problem first, else what runs, else the link
     if tt.no_app_until != 0 && (tt.no_app_until.wrapping_sub(tick()) as i32) > 0 {
         set_text(tt.status, tr(S::NoApp));
-        text_color(tt.status, pal::RED);
+        text_color(tt.status, pal::RED());
     } else if !t.run_id.is_empty() && st().clock_valid {
         let line = fill(tr(S::RunningSince), &[&fmt_clock(t.run_start)]);
         match find(&t.run_id) {
@@ -1007,10 +1007,10 @@ pub fn tick_screen() {
             }
             _ => set_text(tt.status, &line),
         }
-        text_color(tt.status, pal::GREEN);
+        text_color(tt.status, pal::GREEN());
     } else {
         unsafe { lv_label_set_text(tt.status, lv_label_get_text(home.link_label)) };
-        text_color(tt.status, pal::MUTED);
+        text_color(tt.status, pal::MUTED());
     }
 }
 
@@ -1035,8 +1035,8 @@ unsafe extern "C" fn picker_tile_draw_cb(e: *mut lv_event_t) {
     let a = coords(event_target(e));
     if running(Some(i)) {
         let p = pt(a.x2 - 10, a.y1 + 10);
-        draw_disc(layer, p, 7, pal::GREEN, OPA_30);
-        draw_disc(layer, p, 4, pal::GREEN, OPA_COVER);
+        draw_disc(layer, p, 7, pal::GREEN(), OPA_30);
+        draw_disc(layer, p, 4, pal::GREEN(), OPA_COVER);
     }
     if Some(i) == selected() {
         let (cx, y) = ((a.x1 + a.x2) / 2, a.y2 - 6);
@@ -1044,7 +1044,7 @@ unsafe extern "C" fn picker_tile_draw_cb(e: *mut lv_event_t) {
         let mut x = cx - 14;
         while x <= cx + 17 {
             let q = ptf(x as f32, y as f32 + sinf((x - cx) as f32 * 0.45) * 1.3);
-            draw_line(layer, prev, q, 2, pal::PEACH, OPA_COVER);
+            draw_line(layer, prev, q, 2, pal::PEACH(), OPA_COVER);
             prev = q;
             x += 3;
         }
@@ -1088,13 +1088,13 @@ fn build_picker() {
         40,
         32,
         f16(),
-        pal::TEXT,
+        pal::TEXT(),
         sym(LV_SYMBOL_LEFT),
         close_picker_cb,
     );
-    let title = label(header, f20(), pal::TEXT, tr(S::Customers));
+    let title = label(header, f20(), pal::TEXT(), tr(S::Customers));
     grow(title, 1);
-    label(header, f12(), pal::MUTED, &format!("{}", t.c.len()));
+    label(header, f12(), pal::MUTED(), &format!("{}", t.c.len()));
 
     let grid = box_(scr);
     width(grid, pct(100));
@@ -1115,14 +1115,14 @@ fn build_picker() {
         let tile = obj_create(grid);
         unsafe {
             lv_obj_remove_style_all(tile);
-            lv_obj_set_style_bg_color(tile, c(pal::CARD_EDGE), LV_STATE_PRESSED as u32);
+            lv_obj_set_style_bg_color(tile, c(pal::CARD_EDGE()), LV_STATE_PRESSED as u32);
         }
         remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
         add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
         size(tile, tw, 100);
         radius(tile, 10);
-        bg(tile, pal::CARD, OPA_COVER);
-        border(tile, 1, pal::CARD_EDGE);
+        bg(tile, pal::CARD(), OPA_COVER);
+        border(tile, 1, pal::CARD_EDGE());
         pad_hor(tile, 4);
         pad_row(tile, 3);
         flex_col(tile);
@@ -1140,7 +1140,7 @@ fn build_picker() {
         );
         on(tile, picker_tile_clicked_cb, LV_EVENT_CLICKED, i as *mut _);
         cust_icon(tile, 40, cu.icon as i32);
-        let name = label(tile, f14(), pal::TEXT, &cu.name);
+        let name = label(tile, f14(), pal::TEXT(), &cu.name);
         size(name, pct(100), 18);
         long_mode(name, LV_LABEL_LONG_DOT);
         text_align(name, LV_TEXT_ALIGN_CENTER);
@@ -1148,9 +1148,9 @@ fn build_picker() {
             tile,
             f12(),
             if running(Some(i)) {
-                pal::GREEN
+                pal::GREEN()
             } else {
-                pal::MUTED
+                pal::MUTED()
             },
             &fmt_hm(cust_open(i)),
         );
@@ -1210,8 +1210,8 @@ pub unsafe extern "C" fn stopwatch_icon_draw_cb(e: *mut lv_event_t) {
     draw_stopwatch(
         event_layer(e),
         &area(a.x1 + 9, a.y1 + 8, a.x2 - 9, a.y2 - 10),
-        pal::PEACH,
-        0x2E2219,
+        pal::PEACH(),
+        pal::t().icon_shadow,
         60,
     );
 }
@@ -1223,6 +1223,6 @@ pub unsafe extern "C" fn tile_draw_cb(e: *mut lv_event_t) {
     }
     let a = coords(event_target(e));
     let p = pt(a.x2 - 11, a.y1 + 11);
-    draw_disc(event_layer(e), p, 7, pal::GREEN, OPA_30);
-    draw_disc(event_layer(e), p, 4, pal::GREEN, OPA_COVER);
+    draw_disc(event_layer(e), p, 7, pal::GREEN(), OPA_30);
+    draw_disc(event_layer(e), p, 4, pal::GREEN(), OPA_COVER);
 }

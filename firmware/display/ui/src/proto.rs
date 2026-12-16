@@ -51,6 +51,8 @@ pub struct Cfg {
     pub lang: Option<Lang>,
     pub left: Option<bool>,
     pub dbg: Option<bool>,
+    /// Index into `pal::ALL`; themes this firmware does not know are left out.
+    pub theme: Option<usize>,
 }
 
 fn get<'a>(o: &'a Value, k: &str) -> &'a Value {
@@ -136,6 +138,7 @@ pub fn apply(line: &str, st: &mut AppState, millis: u32) -> Option<Msg> {
                 .map(|l| if l == "de" { Lang::De } else { Lang::En }),
             left: get(&doc, "left").as_bool(),
             dbg: get(&doc, "dbg").as_bool(),
+            theme: get(&doc, "theme").as_str().and_then(crate::pal::index_of),
         }),
         _ => return None,
     })
@@ -287,6 +290,7 @@ pub struct HelloInfo<'a> {
     pub lang: Lang,
     pub left: bool,
     pub dbg: bool,
+    pub theme: &'a str,
 }
 
 pub fn hello(h: &HelloInfo) -> String {
@@ -294,7 +298,7 @@ pub fn hello(h: &HelloInfo) -> String {
         "t": "hello", "fw": "rusty-buddy", "ver": h.ver, "proto": h.proto,
         "board": "freenove-fnk0104b", "w": h.w, "h": h.h, "rot": h.rot, "bri": h.bri,
         "timeout": h.timeout, "lang": if h.lang == Lang::De { "de" } else { "en" },
-        "left": h.left, "dbg": h.dbg,
+        "left": h.left, "dbg": h.dbg, "theme": h.theme,
     }))
 }
 
@@ -396,6 +400,17 @@ mod tests {
                 lang: Some(Lang::De),
                 ..Default::default()
             }))
+        );
+        assert_eq!(
+            apply(r#"{"t":"cfg","theme":"panda"}"#, &mut st, 0),
+            Some(Msg::Cfg(Cfg {
+                theme: Some(5),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            apply(r#"{"t":"cfg","theme":"from-the-future"}"#, &mut st, 0),
+            Some(Msg::Cfg(Cfg::default()))
         );
         assert_eq!(apply("not json", &mut st, 0), None);
         assert_eq!(apply(r#"{"t":"nope"}"#, &mut st, 0), None);

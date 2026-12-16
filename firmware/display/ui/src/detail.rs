@@ -38,7 +38,7 @@ unsafe extern "C" fn timeout_cb(_: *mut lv_timer_t) {
 
 fn build(index: usize) {
     let p = st().providers[index].clone();
-    let accent = if p.color != 0 { p.color } else { pal::MUTED };
+    let accent = if p.color != 0 { p.color } else { pal::MUTED() };
 
     let scr = plain_screen();
     flex_col(scr);
@@ -48,9 +48,9 @@ fn build(index: usize) {
 
     let header = page_header(scr, 44, back_clicked_cb);
     mark(header, 20, &p.id, accent, p.ok);
-    let name = label(header, f20(), pal::TEXT, &p.name);
+    let name = label(header, f20(), pal::TEXT(), &p.name);
     grow(name, 1);
-    label(header, f12(), pal::MUTED, &p.plan);
+    label(header, f12(), pal::MUTED(), &p.plan);
 
     let list = box_(scr);
     // Clickable so it can be dragged; taps on it do not leave the page.
@@ -77,7 +77,7 @@ fn build(index: usize) {
             LV_FLEX_ALIGN_CENTER,
         );
         pad_row(row, 4);
-        label(row, f14(), pal::TEXT, &w.label);
+        label(row, f14(), pal::TEXT(), &w.label);
         let value = if w.used >= 0 {
             format!("{}%", shown_value(w.used))
         } else {
@@ -86,9 +86,9 @@ fn build(index: usize) {
         let color = if w.used >= LEVEL_WARN {
             level_color(w.used)
         } else if w.used >= 0 {
-            pal::TEXT
+            pal::TEXT()
         } else {
-            pal::MUTED
+            pal::MUTED()
         };
         label(row, f14(), color, &value);
         let bar = make_bar(row, 8);
@@ -104,14 +104,14 @@ fn build(index: usize) {
             } else {
                 format!("{}  ({})", reset, fmt_clock(w.reset))
             };
-            label(row, f12(), pal::MUTED, &line);
+            label(row, f12(), pal::MUTED(), &line);
         }
     }
     if p.windows.is_empty() {
-        label(list, f14(), pal::MUTED, tr(S::NoLimits));
+        label(list, f14(), pal::MUTED(), tr(S::NoLimits));
     }
     if !p.ok && !p.error.is_empty() {
-        let err = label(list, f12(), pal::RED, &p.error);
+        let err = label(list, f12(), pal::RED(), &p.error);
         width(err, pct(100));
         long_mode(err, LV_LABEL_LONG_WRAP);
     }
@@ -119,7 +119,7 @@ fn build(index: usize) {
         let acc = label(
             list,
             f12(),
-            pal::FAINT,
+            pal::FAINT(),
             &format!("{}: {}", tr(S::Account), p.account),
         );
         width(acc, pct(100));
@@ -129,13 +129,13 @@ fn build(index: usize) {
         label(
             list,
             f12(),
-            pal::MUTED,
+            pal::MUTED(),
             &format!("{}: {}", tr(S::Cost30), fmt_money(p.cost30)),
         );
     }
     let ago = fmt_ago(p.updated);
     if !ago.is_empty() {
-        label(list, f12(), pal::FAINT, &ago);
+        label(list, f12(), pal::FAINT(), &ago);
     }
 
     let d = D.get();

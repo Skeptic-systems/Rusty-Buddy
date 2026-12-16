@@ -71,7 +71,7 @@ unsafe extern "C" fn app_mark_draw_cb(e: *mut lv_event_t) {
     let mut x = a.x1 + 3;
     while x <= a.x2 {
         let q = ptf(x as f32, cy as f32 + sinf((x - a.x1) as f32 * 0.45) * 1.3);
-        draw_line(event_layer(e), prev, q, 2, pal::PEACH, OPA_COVER);
+        draw_line(event_layer(e), prev, q, 2, pal::PEACH(), OPA_COVER);
         prev = q;
         x += 3;
     }
@@ -98,22 +98,22 @@ fn app_entry(grid: Obj, w: i32, h: i32, icon_cb: EventCb, name: &str, app: usize
     let t = app_tile(grid, w, h);
     add_flag(t, LV_OBJ_FLAG_CLICKABLE);
     radius(t, 10);
-    bg(t, pal::CARD, OPA_COVER);
-    unsafe { lv_obj_set_style_bg_color(t, c(pal::CARD_EDGE), LV_STATE_PRESSED as u32) };
-    border(t, 1, pal::CARD_EDGE);
+    bg(t, pal::CARD(), OPA_COVER);
+    unsafe { lv_obj_set_style_bg_color(t, c(pal::CARD_EDGE()), LV_STATE_PRESSED as u32) };
+    border(t, 1, pal::CARD_EDGE());
     pad_row(t, 6);
     on(t, open_app_cb, LV_EVENT_CLICKED, app as *mut _);
     let icon = box_(t);
     size(icon, 58, 58);
     radius(icon, 14);
-    bg(icon, 0x4A3426, OPA_COVER);
+    bg(icon, pal::t().icon_top, OPA_COVER);
     unsafe {
-        lv_obj_set_style_bg_grad_color(icon, c(0x2A1F18), 0);
+        lv_obj_set_style_bg_grad_color(icon, c(pal::t().icon_bot), 0);
         lv_obj_set_style_bg_grad_dir(icon, LV_GRAD_DIR_VER, 0);
     }
-    border(icon, 1, 0x5A4232);
+    border(icon, 1, pal::t().icon_edge);
     on(icon, icon_cb, LV_EVENT_DRAW_MAIN_END, NULL);
-    label(t, f14(), pal::TEXT, name);
+    label(t, f14(), pal::TEXT(), name);
     let mark = box_(t);
     size(mark, 34, 5);
     on(mark, app_mark_draw_cb, LV_EVENT_DRAW_MAIN, app as *mut _);
@@ -125,8 +125,8 @@ unsafe extern "C" fn pump_icon_draw_cb(e: *mut lv_event_t) {
     crate::fuel::draw_pump(
         event_layer(e),
         &area(a.x1 + 10, a.y1 + 9, a.x2 - 9, a.y2 - 10),
-        pal::PEACH,
-        0x2E2219,
+        pal::PEACH(),
+        pal::t().icon_shadow,
     );
 }
 
@@ -144,7 +144,7 @@ unsafe extern "C" fn slot_draw_cb(e: *mut lv_event_t) {
     unsafe {
         let mut l = lv_draw_line_dsc_t::default();
         lv_draw_line_dsc_init(&mut l);
-        l.color = c(pal::CARD_EDGE);
+        l.color = c(pal::CARD_EDGE());
         l.width = 1;
         l.dash_width = 5;
         l.dash_gap = 4;
@@ -181,8 +181,8 @@ pub fn build() {
         LV_FLEX_ALIGN_CENTER,
         LV_FLEX_ALIGN_CENTER,
     );
-    label(header, f20(), pal::TEXT, tr(S::Apps));
-    l.clock = label(header, f20(), pal::MUTED, "--:--");
+    label(header, f20(), pal::TEXT(), tr(S::Apps));
+    l.clock = label(header, f20(), pal::MUTED(), "--:--");
 
     let grid = box_(l.scr);
     width(grid, pct(100));
@@ -232,7 +232,7 @@ pub fn build() {
         56,
         28,
         f14(),
-        pal::MUTED,
+        pal::MUTED(),
         sym(LV_SYMBOL_DOWN),
         close_cb,
     );

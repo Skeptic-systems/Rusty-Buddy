@@ -352,6 +352,7 @@ impl Engine {
             lang: if self.lang() == Language::De { "de" } else { "en" },
             touch_debug: d.touch_debug,
             show_left: d.gauges == crate::config::Gauges::Left,
+            theme: self.cfg.theme.id(),
         }));
         let _ = self.device.send(device::Cmd::PreferredPort(d.port.clone()));
         if !startup {

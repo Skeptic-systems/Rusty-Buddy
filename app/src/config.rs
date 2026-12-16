@@ -2,6 +2,8 @@ use std::{path::Path, time::SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::theme::Theme;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -12,16 +14,6 @@ pub enum Language {
     De,
 }
 
-/// Light or dark settings window. `System` follows the OS and falls back to dark
-/// when the OS does not say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum Theme {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
 
 /// What the gauges on the display and the tray menu count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -47,6 +39,7 @@ pub enum Petrol {
 #[serde(default)]
 pub struct Config {
     pub language: Language,
+    /// Colours of the display and the settings window, and who lives on them.
     pub theme: Theme,
     /// Start with the OS session.
     pub autostart: bool,
@@ -151,7 +144,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: Language::En,
-            theme: Theme::System,
+            theme: Theme::Rusty,
             autostart: true,
             poll_interval_secs: 180,
             providers: ProvidersConfig::default(),
@@ -293,7 +286,7 @@ mod tests {
         assert_eq!(cfg.display.rotation, 1);
         assert!(cfg.providers.claude);
         assert_eq!(cfg.language, Language::En);
-        assert_eq!(cfg.theme, Theme::System);
+        assert_eq!(cfg.theme, Theme::Rusty);
         assert_eq!(cfg.display.gauges, Gauges::Left);
         assert!(!cfg.fuel.has_place());
         assert_eq!(cfg.fuel.radius_km, 5.0);

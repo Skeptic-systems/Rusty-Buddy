@@ -45,7 +45,11 @@ The reference behind the [README](../README.md): how the app reads your usage, w
 2. Plug the display in. On first start the settings window opens with a three-step guide: plug in, install, find your AI tools. If the display still runs its factory firmware, click **Set up display**.
 3. Close the window. The app keeps running in the tray. The tray menu shows your usage and costs at a glance; the display shows them in full.
 
-The settings window holds settings only: **Display** (connection, live view, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often), **Fuel** (your place, radius and petrol type), **Time** (customers, times, bills, AI access) and **General** (appearance, language, autostart, updates). `rusty-buddy --costs` prints the cost breakdown per model in a terminal.
+The settings window holds settings only: **Display** (connection, live view, brightness, orientation, power, touch debug), **AI tools** (which tools to track, how often), **Fuel** (your place, radius and petrol type), **Time** (customers, times, bills, AI access) and **General** (language, autostart, updates). The **Display** tab also holds the theme picker. 
+
+Themes colour the display and the settings window together and pick the mascot: **Rusty** (warm brown, the robot), **Claude** (black and Claude orange, Claude's limits in big numbers, a pixel critter, the reset countdown and today's costs; Claude only), **Terminal** (the same for Codex in green phosphor, with a terminal face), **Volt** (every limit drawn as a battery, a battery mascot), **Synthwave** (violet and pink, a cyan robot) and **Panda** (light, a lined notebook page, a panda). Themes need display firmware 0.3.0.
+
+`rusty-buddy --costs` prints the cost breakdown per model in a terminal.
 
 **Live view:** under **Settings → Display → Live view**, the *Live bridge* switch shows what the display shows right now, updated as it changes. Click the picture to tap the display from your desk. The display only sends its picture while the settings window shows it (it renews the request every few seconds).
 
@@ -140,7 +144,7 @@ Newline-delimited JSON at any baud rate on the ESP32-S3's native USB serial port
 | display → PC | `{"t":"fb","W","H","x","y","w","h","d":"…"}` | a changed band of the screen; `d` is base64 of runs (count u8, RGB565 u16 little endian) |
 | PC → display | `{"t":"tap","x":…,"y":…}` | a click on the live view, as a tap on the display |
 | PC → display | `{"t":"map","id":…,"hx","hy","sx","sy","mpx","r":"…"}` or `{"t":"map","id":…,"err":…}` | the station map: your place and the station in pixels, metres per 100 px, and the lines (`r`: a kind digit per line, then 4 characters per point, lines separated by `.`) |
-| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","left":true,"dbg":false}` | display settings (`left`: gauges show what is left instead of what is used; `dbg`: touch debug overlay, not stored on the display) |
+| PC → display | `{"t":"cfg","bri":170,"timeout":120,"rot":1,"lang":"de","left":true,"dbg":false,"theme":"claude"}` | display settings (`left`: gauges show what is left instead of what is used; `dbg`: touch debug overlay, not stored on the display; `theme`: `rusty`, `claude`, `codex`, `volt`, `synth` or `panda`, unknown names are ignored; `rot`, `lang` and `theme` restart the display) |
 | PC → display | `{"t":"time","now":…,"tz":…,"c":[{"id","n","i","o","d","lb":[at,secs]}],"run":{"c","s"},"last":…}` | time tracking: up to 12 customers (`i` icon index into `time_icons.inc`, `o` open and `d` today's seconds without the running timer, `lb` the last bill), the running timer (`run`, or `null`) and the customer picked last |
 | display → PC | `{"t":"time","do":"start","c":…}` or `{"t":"time","do":"stop"}` | the big button was tapped; the app records it and sends `time` back |
 | display → PC | `{"t":"refresh"}` | the refresh button was tapped |

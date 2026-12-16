@@ -21,6 +21,7 @@ mod platform;
 mod providers;
 mod settings_ui;
 mod status;
+mod theme;
 mod timesheet;
 mod tray;
 mod update;

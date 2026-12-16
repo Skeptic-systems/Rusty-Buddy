@@ -75,7 +75,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
     unsafe {
         let mut ln = lv_draw_line_dsc_t::default();
         lv_draw_line_dsc_init(&mut ln);
-        ln.color = c(pal::CARD_EDGE);
+        ln.color = c(pal::CARD_EDGE());
         ln.width = 1;
         ln.p1.x = box_a.x1 as _;
         ln.p1.y = (base + 1) as _;
@@ -94,7 +94,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
                 layer,
                 &area(x1, base - 2, x2, base),
                 1,
-                pal::TRACK,
+                pal::TRACK(),
                 OPA_COVER,
                 0,
                 0,
@@ -103,7 +103,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
         }
         let mut acc = 0;
         let mut bar_top = base;
-        let mut cap_color = pal::MUTED; // colour of the tool with the largest share
+        let mut cap_color = pal::MUTED(); // colour of the tool with the largest share
         let mut cap_v = 0;
         for s in &cd.series {
             let v = s.days[d].max(0);
@@ -150,7 +150,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
                 (x1 + x2) / 2,
                 bar_top - 2,
                 &fmt_money(total[d]),
-                if today { pal::AMBER } else { pal::TEXT },
+                if today { pal::AMBER() } else { pal::TEXT() },
                 false,
             );
         }
@@ -163,7 +163,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
         unsafe {
             let mut ln = lv_draw_line_dsc_t::default();
             lv_draw_line_dsc_init(&mut ln);
-            ln.color = c(pal::MUTED);
+            ln.color = c(pal::MUTED());
             ln.width = 1;
             ln.opa = OPA_70;
             ln.dash_width = 4;
@@ -175,7 +175,7 @@ unsafe extern "C" fn chart_draw_cb(e: *mut lv_event_t) {
             lv_draw_line(layer, &ln);
         }
         let line = fill(tr(S::AvgDay), &[&fmt_money(avg)]);
-        chart_text(layer, &box_a, box_a.x1, y - 3, &line, pal::MUTED, true);
+        chart_text(layer, &box_a, box_a.x1, y - 3, &line, pal::MUTED(), true);
     }
 }
 
@@ -187,9 +187,9 @@ fn build() {
     on(scr, close_cb, LV_EVENT_CLICKED, NULL);
 
     let header = page_header(scr, 40, close_cb);
-    let title = label(header, f20(), pal::TEXT, tr(S::Costs));
+    let title = label(header, f20(), pal::TEXT(), tr(S::Costs));
     grow(title, 1);
-    label(header, f12(), pal::MUTED, tr(S::ApiValue));
+    label(header, f12(), pal::MUTED(), tr(S::ApiValue));
 
     // headline numbers
     let tiles = box_(scr);
@@ -201,15 +201,15 @@ fn build() {
         let tile = box_(tiles);
         grow(tile, 1);
         height(tile, SIZE_CONTENT);
-        bg(tile, pal::CARD, OPA_COVER);
+        bg(tile, pal::CARD(), OPA_COVER);
         radius(tile, 10);
         pad(tile, 6);
         flex_col(tile);
-        label(tile, f12(), pal::MUTED, tr(caption));
+        label(tile, f12(), pal::MUTED(), tr(caption));
         label(
             tile,
             if ly().landscape { f16() } else { f14() },
-            pal::TEXT,
+            pal::TEXT(),
             &fmt_money(cents),
         );
     }
@@ -237,7 +237,7 @@ fn build() {
         LV_FLEX_ALIGN_CENTER,
     );
     for l in &cd.x_labels {
-        label(xrow, f12(), pal::MUTED, l);
+        label(xrow, f12(), pal::MUTED(), l);
     }
 
     // legend: identity never by colour alone
@@ -261,7 +261,7 @@ fn build() {
             fmt_money(s.month),
             if i + 1 < n { "   " } else { "" }
         );
-        label(legend, f12(), pal::TEXT, &line);
+        label(legend, f12(), pal::TEXT(), &line);
     }
 
     let s = CS.get();

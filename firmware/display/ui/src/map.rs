@@ -17,15 +17,34 @@ use crate::state::{FuelSort, Station};
 use crate::strings::S;
 use crate::widgets::*;
 
+/// The map's colours come from the theme: paper, roads, rail, water, parks.
+#[allow(non_snake_case)]
 mod mappal {
-    pub const PAPER: u32 = 0x231D18;
-    pub const MINOR: u32 = 0x463B32;
-    pub const TERTIARY: u32 = 0x7A6C60;
-    pub const MAIN: u32 = 0xCDB596;
-    pub const MOTORWAY: u32 = 0xE8956A;
-    pub const RAIL: u32 = 0x8A7C70;
-    pub const WATER: u32 = 0x76A9D6;
-    pub const PARK: u32 = 0x6FA67C;
+    use crate::pal::t;
+    pub fn PAPER() -> u32 {
+        t().map[0]
+    }
+    pub fn MINOR() -> u32 {
+        t().map[1]
+    }
+    pub fn TERTIARY() -> u32 {
+        t().map[2]
+    }
+    pub fn MAIN() -> u32 {
+        t().map[3]
+    }
+    pub fn MOTORWAY() -> u32 {
+        t().map[4]
+    }
+    pub fn RAIL() -> u32 {
+        t().map[5]
+    }
+    pub fn WATER() -> u32 {
+        t().map[6]
+    }
+    pub fn PARK() -> u32 {
+        t().map[7]
+    }
 }
 
 /// The app's answer to a map request.
@@ -117,13 +136,13 @@ fn digit(c: u8) -> i32 {
 
 fn style(kind: u8) -> (u32, i32, u8) {
     match kind {
-        0 => (mappal::MOTORWAY, 4, OPA_COVER),
-        1 => (mappal::MAIN, 3, OPA_COVER),
-        2 => (mappal::TERTIARY, 2, OPA_COVER),
-        4 => (mappal::RAIL, 1, OPA_COVER),
-        5 => (mappal::WATER, 2, OPA_80),
-        6 => (mappal::PARK, 1, OPA_70),
-        _ => (mappal::MINOR, 1, OPA_COVER),
+        0 => (mappal::MOTORWAY(), 4, OPA_COVER),
+        1 => (mappal::MAIN(), 3, OPA_COVER),
+        2 => (mappal::TERTIARY(), 2, OPA_COVER),
+        4 => (mappal::RAIL(), 1, OPA_COVER),
+        5 => (mappal::WATER(), 2, OPA_80),
+        6 => (mappal::PARK(), 1, OPA_70),
+        _ => (mappal::MINOR(), 1, OPA_COVER),
     }
 }
 
@@ -234,12 +253,12 @@ fn scale(mpx: i32) -> (i32, String) {
 
 /// Little house for "you": walls, roof, door, drawn with the pen.
 fn draw_house(layer: Layer, c: lv_point_t, color: u32) {
-    draw_disc(layer, c, 13, mappal::PAPER, OPA_80);
+    draw_disc(layer, c, 13, mappal::PAPER(), OPA_80);
     draw_box(
         layer,
         &area(c.x - 6, c.y - 2, c.x + 6, c.y + 8),
         1,
-        pal::BG,
+        pal::BG(),
         OPA_COVER,
         2,
         color,
@@ -280,7 +299,7 @@ fn tag(layer: Layer, b: &lv_area_t, at: lv_point_t, gap: i32, t: &str, color: u3
         y = at.y + gap;
     }
     let r = area(x, y, x + w - 1, y + h - 1);
-    draw_box(layer, &r, 6, pal::BG, OPA_90, 1, pal::CARD_EDGE);
+    draw_box(layer, &r, 6, pal::BG(), OPA_90, 1, pal::CARD_EDGE());
     draw_text(
         layer,
         &area(x + 6, y + 2, r.x2 - 4, r.y2),
@@ -334,7 +353,7 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
                 ptf(hx + dx * t / full, hy + dy * t / full),
                 ptf(hx + dx * t2 / full, hy + dy * t2 / full),
                 2,
-                pal::TEXT,
+                pal::TEXT(),
                 OPA_COVER,
             );
             t += 9.0;
@@ -347,7 +366,7 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         layer,
         &area(n.x - 11, n.y - 13, n.x + 11, n.y + 24),
         8,
-        pal::BG,
+        pal::BG(),
         OPA_70,
         0,
         0,
@@ -357,7 +376,7 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         pt(n.x, n.y + 8),
         pt(n.x, n.y - 8),
         2,
-        pal::MUTED,
+        pal::MUTED(),
         OPA_COVER,
     );
     draw_line(
@@ -365,7 +384,7 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         pt(n.x - 4, n.y - 4),
         pt(n.x, n.y - 9),
         2,
-        pal::MUTED,
+        pal::MUTED(),
         OPA_COVER,
     );
     draw_line(
@@ -373,14 +392,14 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         pt(n.x + 4, n.y - 4),
         pt(n.x, n.y - 9),
         2,
-        pal::MUTED,
+        pal::MUTED(),
         OPA_COVER,
     );
     draw_text(
         layer,
         &area(n.x - 10, n.y + 9, n.x + 10, n.y + 24),
         f12(),
-        pal::MUTED,
+        pal::MUTED(),
         OPA_COVER,
         "N",
         LV_TEXT_ALIGN_CENTER as _,
@@ -393,23 +412,23 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(x - 4, y - 20, x + tw + 4, y - 5),
             5,
-            pal::BG,
+            pal::BG(),
             OPA_70,
             0,
             0,
         );
-        draw_line(layer, pt(x, y), pt(x + px, y), 5, pal::BG, OPA_70);
-        draw_line(layer, pt(x, y), pt(x + px, y), 2, pal::TEXT, OPA_COVER);
-        draw_line(layer, pt(x, y - 4), pt(x, y + 1), 2, pal::TEXT, OPA_COVER);
+        draw_line(layer, pt(x, y), pt(x + px, y), 5, pal::BG(), OPA_70);
+        draw_line(layer, pt(x, y), pt(x + px, y), 2, pal::TEXT(), OPA_COVER);
+        draw_line(layer, pt(x, y - 4), pt(x, y + 1), 2, pal::TEXT(), OPA_COVER);
         draw_line(
             layer,
             pt(x + px, y - 4),
             pt(x + px, y + 1),
             2,
-            pal::TEXT,
+            pal::TEXT(),
             OPA_COVER,
         );
-        text(layer, area(x, y - 20, x + 80, y - 5), &t, pal::TEXT);
+        text(layer, area(x, y - 20, x + 80, y - 5), &t, pal::TEXT());
     }
     let osm = "© OpenStreetMap";
     let ow = text_w(osm, f12());
@@ -417,7 +436,7 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         layer,
         &area(a.x2 - ow - 10, a.y2 - 16, a.x2 + 6, a.y2 + 6),
         6,
-        pal::BG,
+        pal::BG(),
         OPA_70,
         0,
         0,
@@ -426,16 +445,16 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         layer,
         area(a.x2 - ow - 5, a.y2 - 15, a.x2, a.y2),
         osm,
-        pal::MUTED,
+        pal::MUTED(),
     );
 
     // you, and the station ringed by hand with its name on a tag
-    draw_house(layer, home, pal::TEXT);
-    draw_disc(layer, spot, 7, pal::PEACH, OPA_COVER);
-    draw_disc(layer, spot, 3, pal::BG, OPA_COVER);
-    pen_loop(layer, spot, 13, 12, pal::PEACH, 2);
+    draw_house(layer, home, pal::TEXT());
+    draw_disc(layer, spot, 7, pal::PEACH(), OPA_COVER);
+    draw_disc(layer, spot, 3, pal::BG(), OPA_COVER);
+    pen_loop(layer, spot, 13, 12, pal::PEACH(), 2);
     let name = m.st.as_ref().map(|s| s.name.as_str()).unwrap_or("");
-    let tg = tag(layer, &a, spot, 16, name, pal::TEXT);
+    let tg = tag(layer, &a, spot, 16, name, pal::TEXT());
     // "you" beside the house, on the side away from the station
     let you_t = tr(S::You);
     let yw = text_w(you_t, f12()) + 12;
@@ -464,12 +483,12 @@ unsafe extern "C" fn overlay_draw_cb(e: *mut lv_event_t) {
         if overlap || you.x1 <= a.x1 || you.x2 >= a.x2 || you.y1 <= a.y1 || you.y2 >= a.y2 {
             continue;
         }
-        draw_box(layer, &you, 6, pal::BG, OPA_90, 1, pal::CARD_EDGE);
+        draw_box(layer, &you, 6, pal::BG(), OPA_90, 1, pal::CARD_EDGE());
         text(
             layer,
             area(you.x1 + 6, you.y1 + 1, you.x2, you.y2),
             you_t,
-            pal::MUTED,
+            pal::MUTED(),
         );
         break;
     }
@@ -525,7 +544,7 @@ unsafe extern "C" fn price_draw_cb(e: *mut lv_event_t) {
         layer,
         area(a.x1 + 12, a.y1, a.x2, a.y1 + 15),
         &name,
-        pal::MUTED,
+        pal::MUTED(),
     );
     draw_price(
         layer,
@@ -534,7 +553,7 @@ unsafe extern "C" fn price_draw_cb(e: *mut lv_event_t) {
         st_price(s, k),
         f16(),
         f12(),
-        if s.open { pal::TEXT } else { pal::MUTED },
+        if s.open { pal::TEXT() } else { pal::MUTED() },
         false,
         OPA_COVER,
     );
@@ -556,7 +575,7 @@ unsafe extern "C" fn canvas_delete_cb(e: *mut lv_event_t) {
 }
 unsafe extern "C" fn wait_cb(_: *mut lv_timer_t) {
     if !mp().ready {
-        note(tr(S::MapNone), pal::MUTED);
+        note(tr(S::MapNone), pal::MUTED());
     }
 }
 
@@ -594,7 +613,7 @@ pub fn open_station(slot: usize) {
         40,
         32,
         f16(),
-        pal::TEXT,
+        pal::TEXT(),
         sym(LV_SYMBOL_LEFT),
         close_cb,
     );
@@ -602,10 +621,10 @@ pub fn open_station(slot: usize) {
     grow(titles, 1);
     height(titles, SIZE_CONTENT);
     flex_col(titles);
-    let title = label(titles, f16(), pal::TEXT, &s.name);
+    let title = label(titles, f16(), pal::TEXT(), &s.name);
     width(title, pct(100));
     long_mode(title, LV_LABEL_LONG_DOT);
-    let street = label(titles, f12(), pal::MUTED, &s.street);
+    let street = label(titles, f12(), pal::MUTED(), &s.street);
     width(street, pct(100));
     long_mode(street, LV_LABEL_LONG_DOT);
     let sep = if de() { ',' } else { '.' };
@@ -623,8 +642,8 @@ pub fn open_station(slot: usize) {
         lv_obj_set_style_clip_corner(frame, true, 0);
         lv_obj_set_style_border_post(frame, true, 0);
     }
-    bg(frame, mappal::PAPER, OPA_COVER);
-    border(frame, 1, pal::CARD_EDGE);
+    bg(frame, mappal::PAPER(), OPA_COVER);
+    border(frame, 1, pal::CARD_EDGE());
 
     // under the map: distance and state, both prices
     let strip = box_(scr);
@@ -642,11 +661,11 @@ pub fn open_station(slot: usize) {
     grow(where_, 1);
     height(where_, SIZE_CONTENT);
     flex_col(where_);
-    label(where_, f16(), pal::PEACH, &dist);
+    label(where_, f16(), pal::PEACH(), &dist);
     label(
         where_,
         f12(),
-        if s.open { pal::GREEN } else { pal::AMBER },
+        if s.open { pal::GREEN() } else { pal::AMBER() },
         tr(if s.open { S::Open } else { S::Closed }),
     );
     for k in 0usize..2 {
@@ -664,7 +683,7 @@ pub fn open_station(slot: usize) {
         if !m.buf.is_null() {
             m.canvas = lv_canvas_create(frame);
             lv_canvas_set_draw_buf(m.canvas, m.buf);
-            lv_canvas_fill_bg(m.canvas, c(mappal::PAPER), OPA_COVER);
+            lv_canvas_fill_bg(m.canvas, c(mappal::PAPER()), OPA_COVER);
             on(m.canvas, canvas_delete_cb, LV_EVENT_DELETE, m.buf as *mut _);
         }
     }
@@ -673,7 +692,7 @@ pub fn open_station(slot: usize) {
     size(m.overlay, m.w, m.h);
     pos(m.overlay, 0, 0);
     on(m.overlay, overlay_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
-    m.note = label(frame, f14(), pal::MUTED, tr(S::MapDrawing));
+    m.note = label(frame, f14(), pal::MUTED(), tr(S::MapDrawing));
     width(m.note, pct(90));
     long_mode(m.note, LV_LABEL_LONG_WRAP);
     text_align(m.note, LV_TEXT_ALIGN_CENTER);
@@ -685,7 +704,7 @@ pub fn open_station(slot: usize) {
     m.ready = false;
     let id = m.st.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     if m.buf.is_null() || id.is_empty() {
-        note(tr(S::MapNone), pal::MUTED);
+        note(tr(S::MapNone), pal::MUTED());
     } else {
         (hooks().map_request)(&id, m.w, m.h);
         one_shot(&mut m.wait, wait_cb, 15000);
@@ -710,7 +729,7 @@ pub fn on_map(a: &MapAnswer) {
     }
     timer_delete(&mut m.wait);
     if !a.err.is_empty() {
-        note(a.err, pal::AMBER);
+        note(a.err, pal::AMBER());
         return;
     }
     m.lines = a.lines.as_bytes().to_vec();
@@ -732,9 +751,9 @@ pub fn on_map(a: &MapAnswer) {
     m.spot = pt(a.sx, a.sy);
     m.mpx = a.mpx;
     m.ready = true;
-    note("", pal::MUTED);
+    note("", pal::MUTED());
     if !m.canvas.is_null() {
-        unsafe { lv_canvas_fill_bg(m.canvas, c(mappal::PAPER), OPA_COVER) };
+        unsafe { lv_canvas_fill_bg(m.canvas, c(mappal::PAPER()), OPA_COVER) };
     }
     // the pen: about one second from the first stroke to the last
     timer_delete(&mut m.pen);

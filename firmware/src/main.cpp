@@ -22,8 +22,9 @@
 //     {"t":"mirror","on":true}                       live bridge: send screen changes for the next 10 s
 //     {"t":"tap","x":..,"y":..}                      a tap from the app's live view
 //     {"t":"power","on":false}                       PC goes to sleep / shuts down
-//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","left":true,"dbg":true}
+//     {"t":"cfg","bri":0-255,"timeout":s,"rot":0-3,"lang":"de","left":true,"dbg":true,"theme":"panda"}
 //                                                    left: gauges show what is left (else what is used)
+//                                                    theme: rusty|claude|codex|volt|synth|panda (restarts)
 //                                                    dbg: touch debug overlay (not persisted)
 //   device -> host
 //     {"t":"hello","fw":"rusty-buddy","ver":"x.y.z","proto":1,...}

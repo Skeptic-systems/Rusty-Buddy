@@ -69,9 +69,16 @@ pub enum S {
     RunningSince,
     NoApp,
     TimeTodayFmt,
+    Session,
+    Weekly,
+    Remaining,
+    UsedUp,
+    UsageFmt,
+    FocusMissing,
+    Charge,
 }
 
-const EN: [&str; 65] = [
+const EN: [&str; 72] = [
     "Rusty Buddy",
     "All cozy",
     "Going well",
@@ -137,9 +144,16 @@ const EN: [&str; 65] = [
     "Running since %s",
     "App not connected",
     "Today %s · %d customers",
+    "Session",
+    "Weekly",
+    "remaining",
+    "used",
+    "%s Usage",
+    "This theme shows %s.\nTurn it on in the app under AI tools.",
+    "charge",
 ];
 
-const DE: [&str; 65] = [
+const DE: [&str; 72] = [
     "Rusty Buddy",
     "Alles gemütlich",
     "Läuft gut",
@@ -205,6 +219,13 @@ const DE: [&str; 65] = [
     "Läuft seit %s",
     "App nicht verbunden",
     "Heute %s · %d Kunden",
+    "Sitzung",
+    "Woche",
+    "übrig",
+    "verbraucht",
+    "%s Nutzung",
+    "Dieses Theme zeigt %s.\nSchalte es in der App unter KI-Tools ein.",
+    "Ladung",
 ];
 
 pub fn tr(lang: Lang, s: S) -> &'static str {

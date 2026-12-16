@@ -16,8 +16,16 @@ use crate::state::{FUEL_SLOTS, FuelSort, MAX_STATIONS, Station};
 use crate::strings::{S, fill};
 use crate::widgets::*;
 
-pub const PETROL: u32 = 0x8CC49A; // green, like the nozzle
-pub const DIESEL: u32 = 0xE8B04B; // yellow, like the nozzle
+/// Green like the nozzle (the theme's green).
+#[allow(non_snake_case)]
+pub fn PETROL() -> u32 {
+    pal::GREEN()
+}
+/// Yellow like the nozzle (the theme's amber).
+#[allow(non_snake_case)]
+pub fn DIESEL() -> u32 {
+    pal::AMBER()
+}
 
 const FUEL_ROW_H: i32 = 34;
 const PRICE_COL: i32 = 64;
@@ -74,9 +82,9 @@ pub fn st_price(s: &Station, k: FuelSort) -> i32 {
 
 pub fn fuel_color(k: FuelSort) -> u32 {
     if k == FuelSort::Diesel {
-        DIESEL
+        DIESEL()
     } else {
-        PETROL
+        PETROL()
     }
 }
 
@@ -182,7 +190,7 @@ pub fn draw_price(
         layer,
         &am,
         big,
-        if milli > 0 { color } else { pal::FAINT },
+        if milli > 0 { color } else { pal::FAINT() },
         opa,
         &main_t,
         LV_TEXT_ALIGN_LEFT as _,
@@ -376,7 +384,7 @@ pub fn draw_pump(layer: Layer, box_a: &lv_area_t, color: u32, bgc: u32) {
 
 pub unsafe extern "C" fn pump_mark_draw_cb(e: *mut lv_event_t) {
     let a = coords(event_target(e));
-    draw_pump(event_layer(e), &a, event_user(e) as usize as u32, pal::BG);
+    draw_pump(event_layer(e), &a, event_user(e) as usize as u32, pal::BG());
 }
 
 fn sort_of(e: *mut lv_event_t) -> FuelSort {
@@ -418,7 +426,7 @@ unsafe extern "C" fn tile_draw_cb(e: *mut lv_event_t) {
         layer,
         &area(a.x1 + 22, a.y1 + 6, a.x2 - 4, a.y1 + 22),
         f12(),
-        if sel { pal::TEXT } else { pal::MUTED },
+        if sel { pal::TEXT() } else { pal::MUTED() },
         OPA_COVER,
         &fuel_name(k),
         LV_TEXT_ALIGN_LEFT as _,
@@ -431,7 +439,7 @@ unsafe extern "C" fn tile_draw_cb(e: *mut lv_event_t) {
         cheapest(k),
         if roomy { f20() } else { f16() },
         f12(),
-        if sel { pal::TEXT } else { pal::MUTED },
+        if sel { pal::TEXT() } else { pal::MUTED() },
         false,
         OPA_COVER,
     );
@@ -475,7 +483,7 @@ unsafe extern "C" fn row_draw_cb(e: *mut lv_event_t) {
         layer,
         &area(a.x1 + 4, a.y1 + 2, text_right, a.y1 + 19),
         f14(),
-        pal::TEXT,
+        pal::TEXT(),
         opa,
         &name,
         LV_TEXT_ALIGN_LEFT as _,
@@ -497,7 +505,7 @@ unsafe extern "C" fn row_draw_cb(e: *mut lv_event_t) {
         layer,
         &area(a.x1 + 4, a.y1 + 19, text_right, a.y2),
         f12(),
-        if s.open { pal::MUTED } else { pal::FAINT },
+        if s.open { pal::MUTED() } else { pal::FAINT() },
         opa,
         &line,
         LV_TEXT_ALIGN_LEFT as _,
@@ -515,7 +523,7 @@ unsafe extern "C" fn row_draw_cb(e: *mut lv_event_t) {
             price,
             if sel { f16() } else { f14() },
             f12(),
-            if sel { pal::TEXT } else { pal::MUTED },
+            if sel { pal::TEXT() } else { pal::MUTED() },
             true,
             opa,
         );
@@ -535,7 +543,7 @@ unsafe extern "C" fn row_draw_cb(e: *mut lv_event_t) {
         unsafe {
             let mut l = lv_draw_line_dsc_t::default();
             lv_draw_line_dsc_init(&mut l);
-            l.color = c(pal::CARD_EDGE);
+            l.color = c(pal::CARD_EDGE());
             l.width = 1;
             l.dash_width = 4;
             l.dash_gap = 3;
@@ -560,14 +568,14 @@ unsafe extern "C" fn trend_glyph_draw_cb(e: *mut lv_event_t) {
         pt(ctr.x + 8, ctr.y - 6),
     ];
     for w in p.windows(2) {
-        draw_line(layer, w[0], w[1], 2, pal::PEACH, OPA_COVER);
+        draw_line(layer, w[0], w[1], 2, pal::PEACH(), OPA_COVER);
     }
     draw_line(
         layer,
         pt(ctr.x - 10, ctr.y + 7),
         pt(ctr.x + 10, ctr.y + 7),
         1,
-        pal::MUTED,
+        pal::MUTED(),
         OPA_COVER,
     );
 }
@@ -604,17 +612,17 @@ pub fn build() {
         logo,
         pump_mark_draw_cb,
         LV_EVENT_DRAW_MAIN,
-        pal::PEACH as usize as *mut _,
+        pal::PEACH() as usize as *mut _,
     );
     let titles = box_(header);
     grow(titles, 1);
     height(titles, SIZE_CONTENT);
     flex_col(titles);
-    label(titles, f14(), pal::TEXT, tr(S::AppFuel));
-    f.sub = label(titles, f12(), pal::MUTED, "");
+    label(titles, f14(), pal::TEXT(), tr(S::AppFuel));
+    f.sub = label(titles, f12(), pal::MUTED(), "");
     width(f.sub, pct(100));
     long_mode(f.sub, LV_LABEL_LONG_DOT);
-    f.clock = label(header, f20(), pal::TEXT, "--:--");
+    f.clock = label(header, f20(), pal::TEXT(), "--:--");
 
     // tiles
     let tiles = box_(f.scr);
@@ -626,15 +634,15 @@ pub fn build() {
         let t = obj_create(tiles);
         unsafe {
             lv_obj_remove_style_all(t);
-            lv_obj_set_style_bg_color(t, c(pal::CARD_EDGE), LV_STATE_PRESSED as u32);
+            lv_obj_set_style_bg_color(t, c(pal::CARD_EDGE()), LV_STATE_PRESSED as u32);
         }
         remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
         add_flag(t, LV_OBJ_FLAG_CLICKABLE);
         grow(t, 1);
         height(t, pct(100));
         radius(t, 10);
-        bg(t, pal::CARD, OPA_COVER);
-        border(t, 1, pal::CARD_EDGE);
+        bg(t, pal::CARD(), OPA_COVER);
+        border(t, 1, pal::CARD_EDGE());
         let ki = if k == FuelSort::Diesel { 1usize } else { 0 };
         on(t, tile_draw_cb, LV_EVENT_DRAW_MAIN_END, ki as *mut _);
         on(t, tile_clicked_cb, LV_EVENT_CLICKED, ki as *mut _);
@@ -663,7 +671,7 @@ pub fn build() {
         add_flag(r, LV_OBJ_FLAG_CLICKABLE);
         unsafe {
             lv_obj_set_style_radius(r, 6, 0);
-            lv_obj_set_style_bg_color(r, c(pal::CARD), LV_STATE_PRESSED as u32);
+            lv_obj_set_style_bg_color(r, c(pal::CARD()), LV_STATE_PRESSED as u32);
             lv_obj_set_style_bg_opa(r, OPA_COVER, LV_STATE_PRESSED as u32);
         }
         on(r, row_clicked_cb, LV_EVENT_CLICKED, i as *mut _);
@@ -676,7 +684,7 @@ pub fn build() {
     add_flag(f.empty, LV_OBJ_FLAG_FLOATING);
     size(f.empty, pct(100), l.h - HEADER_H - FOOTER_H);
     pos(f.empty, 0, HEADER_H);
-    bg(f.empty, pal::BG, OPA_COVER);
+    bg(f.empty, pal::BG(), OPA_COVER);
     pad_hor(f.empty, 16);
     flex_col(f.empty);
     flex_align(
@@ -692,10 +700,10 @@ pub fn build() {
         big,
         pump_mark_draw_cb,
         LV_EVENT_DRAW_MAIN,
-        pal::PEACH as usize as *mut _,
+        pal::PEACH() as usize as *mut _,
     );
-    f.empty_title = label(f.empty, f20(), pal::PEACH, "");
-    f.empty_body = label(f.empty, f14(), pal::MUTED, "");
+    f.empty_title = label(f.empty, f20(), pal::PEACH(), "");
+    f.empty_body = label(f.empty, f14(), pal::MUTED(), "");
     width(f.empty_body, pct(100));
     long_mode(f.empty_body, LV_LABEL_LONG_WRAP);
     text_align(f.empty_body, LV_TEXT_ALIGN_CENTER);
@@ -712,11 +720,11 @@ pub fn build() {
         LV_FLEX_ALIGN_CENTER,
     );
     pad_column(footer, 6);
-    f.link_dot = dot(footer, 7, pal::FAINT);
-    f.updated = label(footer, f12(), pal::MUTED, "");
+    f.link_dot = dot(footer, 7, pal::FAINT());
+    f.updated = label(footer, f12(), pal::MUTED(), "");
     grow(f.updated, 1);
     long_mode(f.updated, LV_LABEL_LONG_DOT);
-    f.trend_btn = icon_button(footer, 38, 28, f14(), pal::PEACH, "", trend_open_cb);
+    f.trend_btn = icon_button(footer, 38, 28, f14(), pal::PEACH(), "", trend_open_cb);
     on(
         f.trend_btn,
         trend_glyph_draw_cb,
@@ -740,10 +748,10 @@ pub fn tick() {
     };
     let text = if !fd.st.is_empty() && !fd.err.is_empty() {
         // old prices, new problem (offline): say both
-        text_color(f.updated, pal::AMBER);
+        text_color(f.updated, pal::AMBER());
         format!("{} · {} {}", fd.err, tr(S::Updated), when)
     } else {
-        text_color(f.updated, pal::MUTED);
+        text_color(f.updated, pal::MUTED());
         if when.is_empty() {
             String::new()
         } else {
@@ -808,7 +816,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(a.x1, my - 8, a.x2, my + 10),
             f14(),
-            pal::MUTED,
+            pal::MUTED(),
             OPA_COVER,
             tr(S::TrendEmpty),
             LV_TEXT_ALIGN_CENTER as _,
@@ -826,7 +834,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
         unsafe {
             let mut l = lv_draw_line_dsc_t::default();
             lv_draw_line_dsc_init(&mut l);
-            l.color = c(pal::CARD_EDGE);
+            l.color = c(pal::CARD_EDGE());
             l.width = 1;
             l.dash_width = 4;
             l.dash_gap = 3;
@@ -846,7 +854,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(p.x1, y - 15, p.x1 + 40, y - 1),
             f12(),
-            pal::FAINT,
+            pal::FAINT(),
             OPA_COVER,
             &t,
             LV_TEXT_ALIGN_LEFT as _,
@@ -871,7 +879,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
     if let Some(li) = hist_low_index(hs[0]) {
         let x = p.x1 + ((aw(&p) - 1) as i64 * li as i64 / (FUEL_SLOTS as i64 - 1)) as i32;
         let y = p.y2 - ((ah(&p) - 1) as i64 * (hs[0][li] - lo) as i64 / span as i64) as i32;
-        pen_loop(layer, pt(x, y), 8, 7, pal::TEXT, 2);
+        pen_loop(layer, pt(x, y), 8, 7, pal::TEXT(), 2);
         let when = fmt_clock(slot_time(li));
         // pill under the low, kept inside the chart
         let (pw, ph) = (84, 20);
@@ -881,7 +889,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
             py = y - 12 - ph;
         }
         let pill = area(px, py, px + pw - 1, py + ph - 1);
-        draw_box(layer, &pill, 6, pal::BG, OPA_COVER, 1, pal::CARD_EDGE);
+        draw_box(layer, &pill, 6, pal::BG(), OPA_COVER, 1, pal::CARD_EDGE());
         let pr = draw_price(
             layer,
             px + 6,
@@ -889,7 +897,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
             hs[0][li],
             f14(),
             f12(),
-            pal::TEXT,
+            pal::TEXT(),
             false,
             OPA_COVER,
         );
@@ -897,7 +905,7 @@ unsafe extern "C" fn trend_chart_draw_cb(e: *mut lv_event_t) {
             layer,
             &area(pr.x2 + 6, py + 3, pill.x2 - 4, pill.y2),
             f12(),
-            pal::MUTED,
+            pal::MUTED(),
             OPA_COVER,
             &when,
             LV_TEXT_ALIGN_LEFT as _,
@@ -921,9 +929,9 @@ fn build_trend() {
     on(scr, close_trend_cb, LV_EVENT_CLICKED, NULL);
 
     let header = page_header(scr, 40, close_trend_cb);
-    let title = label(header, f20(), pal::TEXT, tr(S::Trend));
+    let title = label(header, f20(), pal::TEXT(), tr(S::Trend));
     grow(title, 1);
-    label(header, f12(), pal::MUTED, "24 h");
+    label(header, f12(), pal::MUTED(), "24 h");
 
     let ar = box_(scr);
     width(ar, pct(100));
@@ -944,14 +952,14 @@ fn build_trend() {
         LV_FLEX_ALIGN_CENTER,
         LV_FLEX_ALIGN_CENTER,
     );
-    label(xrow, f12(), pal::MUTED, &fmt_clock(slot_time(0)));
+    label(xrow, f12(), pal::MUTED(), &fmt_clock(slot_time(0)));
     label(
         xrow,
         f12(),
-        pal::MUTED,
+        pal::MUTED(),
         &fmt_clock(slot_time(FUEL_SLOTS / 2)),
     );
-    label(xrow, f12(), pal::MUTED, tr(S::Now));
+    label(xrow, f12(), pal::MUTED(), tr(S::Now));
 
     // legend: which line is which, and when each was cheapest
     let legend = box_(scr);
@@ -992,11 +1000,15 @@ fn build_trend() {
         label(
             item,
             f12(),
-            if k == f.sort { pal::TEXT } else { pal::MUTED },
+            if k == f.sort {
+                pal::TEXT()
+            } else {
+                pal::MUTED()
+            },
             &line,
         );
     }
-    let src = label(scr, f12(), pal::FAINT, "MTS-K · Tankerkönig · TankPuls");
+    let src = label(scr, f12(), pal::FAINT(), "MTS-K · Tankerkönig · TankPuls");
     add_flag(src, LV_OBJ_FLAG_FLOATING);
     align(src, LV_ALIGN_TOP_RIGHT, -10, 42);
 

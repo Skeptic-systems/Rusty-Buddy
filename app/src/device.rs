@@ -44,6 +44,9 @@ pub struct Hello {
     /// Gauges show what is left; missing on firmware before 0.1.7.
     #[serde(default)]
     pub left: Option<bool>,
+    /// Theme id; missing on firmware before 0.3.0 (which has no themes).
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +57,8 @@ pub struct DeviceSettings {
     pub lang: &'static str,
     pub touch_debug: bool,
     pub show_left: bool,
+    /// Theme id (see theme.rs).
+    pub theme: &'static str,
 }
 
 pub enum Cmd {
@@ -320,6 +325,10 @@ impl Link {
             if hello.lang.is_some() && hello.lang.as_deref() != Some(s.lang) {
                 cfg["lang"] = json!(s.lang);
             }
+            // A theme change restarts the display too.
+            if hello.theme.is_some() && hello.theme.as_deref() != Some(s.theme) {
+                cfg["theme"] = json!(s.theme);
+            }
             if hello.dbg.unwrap_or(false) != s.touch_debug {
                 cfg["dbg"] = json!(s.touch_debug);
             }
@@ -433,6 +442,9 @@ impl Link {
                         }
                         if old.as_ref().map(|o| o.lang) != Some(s.lang) && old.is_some() {
                             cfg["lang"] = json!(s.lang);
+                        }
+                        if old.as_ref().map(|o| o.theme) != Some(s.theme) && old.is_some() {
+                            cfg["theme"] = json!(s.theme);
                         }
                         out.push(cfg);
                     }

@@ -83,19 +83,34 @@ static LAST_WORST: G<i32> = G::new(-1);
 pub fn on_state() {
     let h = home::hm();
     let s = st();
-    if s.have_data && !s.providers.is_empty() {
-        hide(h.waiting, true);
-    } else if s.have_data {
-        set_text(h.wait_title, tr(S::NoneTitle));
-        set_text(h.wait_body, tr(S::NoneBody));
-        hide(h.waiting, false);
-    }
-    if h.built_layout != s.layout_rev {
-        detail::close();
-        home::rebuild_cards();
-    }
-    for (c, p) in h.cards.iter().zip(s.providers.iter()) {
-        home::update_card(c, p);
+    if let Some(f) = h.focus {
+        if h.built_layout != s.layout_rev {
+            detail::close();
+            h.built_layout = s.layout_rev;
+        }
+        if home::update_focus(&f) {
+            hide(h.waiting, true);
+        } else if s.have_data {
+            let (title, body) = home::focus_missing_text();
+            set_text(h.wait_title, &title);
+            set_text(h.wait_body, &body);
+            hide(h.waiting, false);
+        }
+    } else {
+        if s.have_data && !s.providers.is_empty() {
+            hide(h.waiting, true);
+        } else if s.have_data {
+            set_text(h.wait_title, tr(S::NoneTitle));
+            set_text(h.wait_body, tr(S::NoneBody));
+            hide(h.waiting, false);
+        }
+        if h.built_layout != s.layout_rev {
+            detail::close();
+            home::rebuild_cards();
+        }
+        for (c, p) in h.cards.iter().zip(s.providers.iter()) {
+            home::update_card(c, p);
+        }
     }
     detail::refresh();
     if s.cost.valid {
@@ -130,6 +145,9 @@ pub fn on_tick() {
     for (c, p) in h.cards.iter().zip(s.providers.iter()) {
         home::tick_card(c, p);
     }
+    if let Some(f) = &h.focus {
+        home::tick_focus(f);
+    }
     let newest = s.providers.iter().map(|p| p.updated).max().unwrap_or(0);
     set_text(h.updated, &fmt_age_short(newest));
     let lc = launcher::clock();
@@ -151,10 +169,10 @@ pub fn set_link(link: LinkState) {
     }
     l.link = link;
     let (color, text) = match link {
-        LinkState::Waiting => (pal::FAINT, S::LinkWait),
-        LinkState::Connected => (pal::GREEN, S::LinkOk),
-        LinkState::Lost => (pal::AMBER, S::LinkLost),
-        LinkState::PcSleeping => (pal::FAINT, S::LinkSleep),
+        LinkState::Waiting => (pal::FAINT(), S::LinkWait),
+        LinkState::Connected => (pal::GREEN(), S::LinkOk),
+        LinkState::Lost => (pal::AMBER(), S::LinkLost),
+        LinkState::PcSleeping => (pal::FAINT(), S::LinkSleep),
     };
     let h = home::hm();
     for d in [h.link_dot, fuel::fu().link_dot, time::tm().link_dot] {
