@@ -6,12 +6,8 @@
 //! unplugging, reboots and firmware updates.
 
 use std::{
-    io::{BufRead, BufReader, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    },
+    io::{Read, Write},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     time::{Duration, Instant},
 };
 
@@ -23,6 +19,14 @@ pub const ESPRESSIF_VID: u16 = 0x303A;
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RESCAN: Duration = Duration::from_secs(3);
 const HANDSHAKE: Duration = Duration::from_millis(3500);
+/// Rotation, language and theme make the display restart. Its USB port often stays
+/// open across the restart, so the app would not notice and the display would wait
+/// for data; the link closes the connection itself and greets the display anew.
+const RESTART_KEYS: [&str; 3] = ["rot", "lang", "theme"];
+
+fn restarts(cfg: &Value) -> bool {
+    RESTART_KEYS.iter().any(|k| cfg.get(k).is_some())
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Hello {
@@ -124,18 +128,58 @@ struct Link {
 /// The display's live bridge lease lasts 10 s; renew it well before.
 const MIRROR_RENEW: Duration = Duration::from_secs(3);
 
+/// One open display. The port has a single handle, read without blocking from the
+/// link thread: a second handle in a reader thread can hang in a read when the
+/// display restarts (theme, language, rotation), and Windows then keeps the COM
+/// port locked so the display is never found again.
 struct Conn {
     port: Box<dyn SerialPort>,
     name: String,
-    lines: Receiver<Value>,
-    stop: Arc<AtomicBool>,
+    /// Bytes of a line that has not ended yet.
+    buf: Vec<u8>,
 }
 
-impl Drop for Conn {
-    fn drop(&mut self) {
-        // The reader thread holds a clone of the port handle; it must let go too,
-        // or Windows keeps the COM port locked for the next open (and for flashing).
-        self.stop.store(true, Ordering::Relaxed);
+impl Conn {
+    /// The JSON lines the display sent since the last call; never waits. An error
+    /// means the display is gone (unplugged or restarting).
+    fn poll(&mut self) -> std::io::Result<Vec<Value>> {
+        loop {
+            let waiting = self.port.bytes_to_read().map_err(std::io::Error::other)? as usize;
+            if waiting == 0 {
+                break;
+            }
+            let start = self.buf.len();
+            self.buf.resize(start + waiting.min(64 * 1024), 0);
+            match self.port.read(&mut self.buf[start..]) {
+                Ok(k) => {
+                    self.buf.truncate(start + k);
+                    if k == 0 {
+                        break;
+                    }
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
+                    self.buf.truncate(start);
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let mut out = Vec::new();
+        while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=i).collect();
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim();
+            // Boot logs and other noise are not JSON; skip them.
+            if text.starts_with('{')
+                && let Ok(v) = serde_json::from_str::<Value>(text)
+            {
+                out.push(v);
+            }
+        }
+        if self.buf.len() > 64 * 1024 {
+            self.buf.clear();
+        }
+        Ok(out)
     }
 }
 
@@ -242,7 +286,10 @@ impl Link {
                 && let Some(conn) = self.discover()
             {
                 match self.serve(conn) {
-                    Outcome::Lost(error) => (self.emit)(Event::Disconnected { error }),
+                    Outcome::Lost(error) => {
+                        log::info!("display lost: {}", error.as_deref().unwrap_or("port closed"));
+                        (self.emit)(Event::Disconnected { error });
+                    }
                     Outcome::Pause(ack) => {
                         (self.emit)(Event::Disconnected { error: None });
                         self.paused = true;
@@ -276,7 +323,13 @@ impl Link {
                         self.report_probe(Vec::new(), false);
                         log::info!("display found on {name}: firmware {} ({})", hello.ver, hello.board);
                         (self.emit)(Event::Connected { port: name, hello: hello.clone() });
-                        return Some(self.greet(conn, &hello));
+                        let (conn, restarting) = self.greet(conn, &hello);
+                        if restarting {
+                            log::info!("display restarts for new settings; reconnecting");
+                            (self.emit)(Event::Disconnected { error: None });
+                            return None;
+                        }
+                        return Some(conn);
                     }
                     Err(e) => {
                         log::debug!("{name}: no Rusty Buddy handshake ({e})");
@@ -309,7 +362,8 @@ impl Link {
     }
 
     /// Brings a fresh connection up to date: settings, power, data.
-    fn greet(&mut self, mut conn: Conn, hello: &Hello) -> Conn {
+    /// Also says whether the settings it sent restart the display.
+    fn greet(&mut self, mut conn: Conn, hello: &Hello) -> (Conn, bool) {
         if let Some(s) = &self.settings {
             let mut cfg = json!({"t": "cfg"});
             if hello.bri != Some(s.brightness) {
@@ -337,6 +391,9 @@ impl Link {
             }
             if cfg.as_object().is_some_and(|o| o.len() > 1) {
                 let _ = send_line(conn.port.as_mut(), &cfg);
+                if restarts(&cfg) {
+                    return (conn, true);
+                }
             }
         }
         let _ = send_line(conn.port.as_mut(), &json!({"t": "power", "on": self.power}));
@@ -356,7 +413,7 @@ impl Link {
         if self.mirror {
             let _ = send_line(conn.port.as_mut(), &json!({"t": "mirror", "on": true}));
         }
-        conn
+        (conn, false)
     }
 
     fn serve(&mut self, mut conn: Conn) -> Outcome {
@@ -364,30 +421,26 @@ impl Link {
         let mut mirror_renewed = Instant::now();
         loop {
             // Messages from the display.
-            loop {
-                match conn.lines.try_recv() {
-                    Ok(v) => {
-                        if v["t"] == "fb" {
-                            self.frame.apply(&v);
-                        } else if v["t"] == "refresh" {
-                            (self.emit)(Event::RefreshRequested);
-                        } else if v["t"] == "map" {
-                            if let Some(id) = v["id"].as_str() {
-                                let dim = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
-                                (self.emit)(Event::MapRequested { id: id.to_string(), w: dim("w"), h: dim("h") });
-                            }
-                        } else if v["t"] == "time" {
-                            let start = v["do"] == "start";
-                            let customer = v["c"].as_str().unwrap_or("").to_string();
-                            (self.emit)(Event::TimeAction { start, customer });
-                        } else if v["t"] == "touch" {
-                            log::info!("touch: x {} y {} (raw {} {})", v["x"], v["y"], v["rx"], v["ry"]);
-                        }
+            let lines = match conn.poll() {
+                Ok(lines) => lines,
+                Err(e) => return Outcome::Lost(Some(format!("{} disconnected: {e}", conn.name))),
+            };
+            for v in lines {
+                if v["t"] == "fb" {
+                    self.frame.apply(&v);
+                } else if v["t"] == "refresh" {
+                    (self.emit)(Event::RefreshRequested);
+                } else if v["t"] == "map" {
+                    if let Some(id) = v["id"].as_str() {
+                        let dim = |k: &str| v[k].as_u64().unwrap_or(0) as u32;
+                        (self.emit)(Event::MapRequested { id: id.to_string(), w: dim("w"), h: dim("h") });
                     }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        return Outcome::Lost(Some(format!("{} disconnected", conn.name)));
-                    }
+                } else if v["t"] == "time" {
+                    let start = v["do"] == "start";
+                    let customer = v["c"].as_str().unwrap_or("").to_string();
+                    (self.emit)(Event::TimeAction { start, customer });
+                } else if v["t"] == "touch" {
+                    log::info!("touch: x {} y {} (raw {} {})", v["x"], v["y"], v["rx"], v["ry"]);
                 }
             }
 
@@ -470,6 +523,7 @@ impl Link {
                 clock_fields(&mut ping);
                 out.push(ping);
             }
+            let restarting = out.iter().any(|m| m["t"] == "cfg" && restarts(m));
             for msg in &out {
                 if let Err(e) = send_line(conn.port.as_mut(), msg) {
                     if let Some(a) = ack.take() {
@@ -482,46 +536,17 @@ impl Link {
             if let Some(a) = ack {
                 let _ = a.send(());
             }
+            if restarting {
+                log::info!("display restarts for new settings; reconnecting");
+                return Outcome::Lost(None);
+            }
         }
     }
 }
 
 /// Sends `hello` until the display answers with Rusty Buddy's hello.
 fn handshake(port: Box<dyn SerialPort>, name: &str) -> anyhow::Result<(Conn, Hello)> {
-    let reader = port.try_clone()?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel::<Value>();
-    let reader_stop = stop.clone();
-    std::thread::Builder::new().name(format!("rx {name}")).spawn(move || {
-        let mut reader = BufReader::new(reader);
-        let mut buf = Vec::new();
-        while !reader_stop.load(Ordering::Relaxed) {
-            match reader.read_until(b'\n', &mut buf) {
-                Ok(0) => break,
-                Ok(_) if buf.ends_with(b"\n") => {
-                    let text = String::from_utf8_lossy(&buf);
-                    let text = text.trim();
-                    // Boot logs and other noise are not JSON; skip them.
-                    if text.starts_with('{')
-                        && let Ok(v) = serde_json::from_str::<Value>(text)
-                        && tx.send(v).is_err()
-                    {
-                        break;
-                    }
-                    buf.clear();
-                }
-                // A timeout can split a line; keep the partial bytes in `buf`.
-                Ok(_) => {}
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
-                Err(_) => break,
-            }
-            if buf.len() > 64 * 1024 {
-                buf.clear();
-            }
-        }
-    })?;
-
-    let mut conn = Conn { port, name: name.to_string(), lines: rx, stop };
+    let mut conn = Conn { port, name: name.to_string(), buf: Vec::new() };
     let deadline = Instant::now() + HANDSHAKE;
     let mut next_hello = Instant::now();
     while Instant::now() < deadline {
@@ -531,15 +556,27 @@ fn handshake(port: Box<dyn SerialPort>, name: &str) -> anyhow::Result<(Conn, Hel
             conn.port.flush()?;
             next_hello = Instant::now() + Duration::from_millis(700);
         }
-        match conn.lines.recv_timeout(Duration::from_millis(100)) {
-            Ok(v) if v["t"] == "hello" && v["fw"] == "rusty-buddy" => {
+        for v in conn.poll()? {
+            if v["t"] == "hello" && v["fw"] == "rusty-buddy" {
                 let hello: Hello = serde_json::from_value(v).unwrap_or_default();
                 return Ok((conn, hello));
             }
-            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => anyhow::bail!("port closed"),
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    // Dropping the connection stops the reader thread and releases the port.
+    // Dropping the connection releases the port.
     anyhow::bail!("no answer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_restart_the_display() {
+        assert!(restarts(&json!({"t": "cfg", "bri": 100, "theme": "panda"})));
+        assert!(restarts(&json!({"t": "cfg", "lang": "de"})));
+        assert!(restarts(&json!({"t": "cfg", "rot": 3})));
+        assert!(!restarts(&json!({"t": "cfg", "bri": 100, "timeout": 60, "left": true, "dbg": false})));
+    }
 }
